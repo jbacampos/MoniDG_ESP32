@@ -1,0 +1,93 @@
+# Decisoes de hardware e OTA — MoniDG_ESP32
+
+- Etapa: 2 — placa e pinagem aprovadas pelo responsavel em 2026-11-28; verificacao eletrica de
+  bancada ainda pendente.
+- Data: 2026-11-27.
+- Escopo: placa, quatro entradas digitais, niveis/inversoes, reset e particionamento OTA/LittleFS.
+- Fonte funcional dos sinais: `D:\João\OneDrive\Documentos\Arduino\Monitora_DG\include\config.h` (somente leitura).
+
+## Placa
+
+**Aprovado:** ESP32 DevKit V1 com modulo ESP32-WROOM-32, alvo PlatformIO `esp32dev`, flash SPI de
+4 MiB. Esta e a placa informada pelo responsavel pelo projeto. A capacidade de flash deve ser
+confirmada na unidade fisica (marcacao do modulo/ensaio); clones DevKit podem variar.
+
+Alimentar a placa pela entrada USB ou por uma fonte regulada adequada ao pino 5V/VIN conforme a
+revisao da placa. Todos os sinais externos devem compartilhar GND com o ESP32. GPIOs do ESP32 sao
+logica de 3,3 V e **nao toleram 5 V**: entradas de sensores/contatos de campo exigem interface
+adequada (optoacoplador, transistor ou divisor dimensionado) se puderem exceder 3,3 V. Nao ligar
+sinais de rede eletrica diretamente aos GPIOs.
+
+## Entradas e pinagem aprovada
+
+Os nomes e a ordem abaixo preservam `PowerState` e a configuracao funcional do ESP8266. Os quatro
+sinais sao normalizados como **active-high**; a configuracao de origem tem todas as inversoes `false`.
+No hardware proposto, nivel eletrico alto (3,3 V) significa estado logico `true`, baixo (0 V) significa
+`false`. A interface eletrica externa deve fornecer nivel definido; nao se deve depender de entrada
+flutuante. Configurar como `INPUT` com pull-up/down externo/interface, salvo se a topologia de campo
+for confirmada e justificar um pull interno.
+
+| Ordem/estado | GPIO ESP32 | Estado logico `true` | Inversao inicial |
+|---|---:|---|---|
+| `redeDisponivel` (`PIN_REDE_DISP`) | GPIO25 | rede disponivel | nao (`false`) |
+| `alimentacaoRede` (`PIN_ALIM_REDE`) | GPIO26 | carga alimentada pela rede | nao (`false`) |
+| `alimentacaoOffgrid` (`PIN_ALIM_OFFGRID`) | GPIO32 | carga alimentada pelo off-grid | nao (`false`) |
+| `alimentacaoGerador` (`PIN_ALIM_GERADOR`) | GPIO33 | carga alimentada pelo gerador | nao (`false`) |
+
+GPIO25/26/32/33 sao GPIOs de entrada/saida utilizaveis e nao sao pinos de strapping de boot do
+ESP32 classico. Nao usar GPIO6–11 (flash), GPIO0/2/5/12/15 (strapping), GPIO1/3 (UART de
+programacao/log) ou GPIO34–39 (somente entrada, sem pull interno) para esta alocacao. Os pinos
+propostos nao incorporam resistores de pull nem isolacao; o circuito real ainda precisa ser
+verificado contra ruido, tensao, polaridade e falha/desconexao dos sensores.
+
+**Reset/boot:** EN/RESET reinicia o chip; GPIOs retomam a amostragem no boot, e o estado inicial
+so deve ser aceito apos a estabilizacao/debounce definidos pela logica portavel. Nao ha reset de
+aplicacao associado a qualquer um dos quatro sinais. GPIO0 (BOOT) permanece livre para gravacao;
+nao adicionar circuito externo que o mantenha baixo durante reset. Brownout/watchdog/reset externo
+nao apagam LittleFS nem a fila persistente. Firmware nao deve formatar LittleFS automaticamente em
+falha de montagem.
+
+## Esquema de particoes proposto
+
+Tabela para flash de **4 MiB** (offsets em hexadecimal, tamanhos alinhados a 4 KiB). `app0`/`app1`
+permitem manter a imagem ativa enquanto a nova e gravada na outra particao; `otadata` seleciona o
+slot de boot. A aplicacao deve caber em 1,5 MiB em ambos os slots. LittleFS tem 1 MiB, superior ao
+orcamento aproximado de 512 KiB da fila ThingsBoard legado, alem de estado e metadados.
+
+| Nome | Tipo/subtipo ESP-IDF | Offset | Tamanho | Uso |
+|---|---|---:|---:|---|
+| `nvs` | data / nvs | `0x9000` | `0x5000` (20 KiB) | configuracao NVS |
+| `otadata` | data / ota | `0xE000` | `0x2000` (8 KiB) | selecao/estado OTA |
+| `app0` | app / ota_0 | `0x10000` | `0x180000` (1,5 MiB) | slot OTA A |
+| `app1` | app / ota_1 | `0x190000` | `0x180000` (1,5 MiB) | slot OTA B |
+| `littlefs` | data / littlefs | `0x310000` | `0x0E0000` (896 KiB) | `state.bin`, fila e arquivos LittleFS |
+| **livre** | — | `0x3F0000` | `0x010000` (64 KiB) | reserva final |
+
+LittleFS fica como particao de dados separada dos slots de app, portanto uma atualizacao OTA normal
+nao a substitui. A tabela reserva NVS e metadados OTA, dois slots de mesmo tamanho e dados
+persistentes; nao habilitar criptografia de flash/secure boot como parte desta decisao.
+
+### Verificacao aritmetica
+
+- Inicio de `nvs` ate fim: `0x9000 + 0x5000 = 0xE000`.
+- `otadata`: `0xE000 + 0x2000 = 0x10000`.
+- `app0`: `0x10000 + 0x180000 = 0x190000`.
+- `app1`: `0x190000 + 0x180000 = 0x310000`.
+- LittleFS: `0x310000 + 0x0E0000 = 0x3F0000`; reserva final `0x3F0000 + 0x010000 = 0x400000`.
+- Soma das particoes: 20 KiB + 8 KiB + 1536 KiB + 1536 KiB + 896 KiB + 64 KiB = 4060 KiB;
+  os 36 KiB restantes ficam antes do primeiro offset (`0x0000`–`0x8FFF`).
+
+## Pendencias de verificacao fisica
+
+Pinagem e escolha de placa aprovadas pelo responsavel; permanecem estas verificacoes antes de uso em
+campo:
+
+1. identificacao/capacidade de flash da unidade fisica;
+2. associacao dos quatro fios aos nomes e polaridade eletrica, incluindo tensao maxima e comportamento
+   em sensor desconectado;
+3. tamanho maximo de firmware aceitavel, validado por build, menor que 1,5 MiB;
+4. tabela de particoes testada com upload, OTA, rollback/boot e persistencia LittleFS antes de uso
+   em campo.
+
+**Bloqueio remanescente:** nao ativar tabela OTA/LittleFS nem usar em campo ate capacidade real de
+flash, tamanho do firmware e interface eletrica estarem verificados.

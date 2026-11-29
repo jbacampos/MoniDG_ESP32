@@ -1,0 +1,11 @@
+.pio/
+.vscode/
+.cache/
+include/secrets.h
+*.exe
+*.o
+*.bin
+*.elf
+*.map
+*.zip
+*.txt
