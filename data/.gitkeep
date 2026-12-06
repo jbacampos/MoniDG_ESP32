@@ -1,0 +1,3 @@
+# Pasta exigida pelo alvo `pio run -t uploadfs`. Fica vazia de proposito: o
+# firmware cria state.bin e pending.bin em tempo de execucao, e o LittleFS nunca
+# e formatado automaticamente.

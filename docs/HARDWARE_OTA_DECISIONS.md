@@ -1,7 +1,8 @@
 # Decisoes de hardware e OTA — MoniDG_ESP32
 
 - Etapa: 2 — placa e pinagem aprovadas pelo responsavel em 2026-11-28; verificacao eletrica de
-  bancada ainda pendente.
+  bancada ainda pendente. Etapa 6 — tabela aplicada ao build (`partitions.csv`); ensaio de OTA e
+  rollback em placa continua pendente.
 - Data: 2026-11-27.
 - Escopo: placa, quatro entradas digitais, niveis/inversoes, reset e particionamento OTA/LittleFS.
 - Fonte funcional dos sinais: `D:\João\OneDrive\Documentos\Arduino\Monitora_DG\include\config.h` (somente leitura).
@@ -47,12 +48,13 @@ nao adicionar circuito externo que o mantenha baixo durante reset. Brownout/watc
 nao apagam LittleFS nem a fila persistente. Firmware nao deve formatar LittleFS automaticamente em
 falha de montagem.
 
-## Esquema de particoes proposto
+## Esquema de particoes aplicado
 
-Tabela para flash de **4 MiB** (offsets em hexadecimal, tamanhos alinhados a 4 KiB). `app0`/`app1`
-permitem manter a imagem ativa enquanto a nova e gravada na outra particao; `otadata` seleciona o
-slot de boot. A aplicacao deve caber em 1,5 MiB em ambos os slots. LittleFS tem 1 MiB, superior ao
-orcamento aproximado de 512 KiB da fila ThingsBoard legado, alem de estado e metadados.
+Tabela para flash de **4 MiB** (offsets em hexadecimal, tamanhos alinhados a 4 KiB), implementada em
+`partitions.csv` desde a Etapa 6. `app0`/`app1` permitem manter a imagem ativa enquanto a nova e
+gravada na outra particao; `otadata` seleciona o slot de boot. A aplicacao deve caber em 1,5 MiB em
+ambos os slots. LittleFS tem 896 KiB, superior ao orcamento aproximado de 512 KiB da fila ThingsBoard
+legado, alem de estado e metadados.
 
 | Nome | Tipo/subtipo ESP-IDF | Offset | Tamanho | Uso |
 |---|---|---:|---:|---|
@@ -60,8 +62,14 @@ orcamento aproximado de 512 KiB da fila ThingsBoard legado, alem de estado e met
 | `otadata` | data / ota | `0xE000` | `0x2000` (8 KiB) | selecao/estado OTA |
 | `app0` | app / ota_0 | `0x10000` | `0x180000` (1,5 MiB) | slot OTA A |
 | `app1` | app / ota_1 | `0x190000` | `0x180000` (1,5 MiB) | slot OTA B |
-| `littlefs` | data / littlefs | `0x310000` | `0x0E0000` (896 KiB) | `state.bin`, fila e arquivos LittleFS |
-| **livre** | — | `0x3F0000` | `0x010000` (64 KiB) | reserva final |
+| `spiffs` | data / spiffs | `0x310000` | `0x0E0000` (896 KiB) | `state.bin`, fila e arquivos LittleFS |
+| **livre** | — | `0x3F0000` | `0x010000` (64 KiB) | reserva final (fora da tabela) |
+
+**Nome e subtipo `spiffs` (nao `littlefs`)**: no core Arduino 2.0.17
+(`libraries/LittleFS/src/LittleFS.h`) `LittleFSFS::begin()` monta por padrao a particao de label
+`"spiffs"`, e o gerador de tabela do ESP-IDF 4.4 mapeia o subtipo `spiffs` para `0x82`. Uma particao
+chamada `littlefs` nao seria encontrada e, como o firmware nunca formata automaticamente, o
+dispositivo operaria sem persistencia. Este e o mesmo arranjo do `MoniRes_ESP32`.
 
 LittleFS fica como particao de dados separada dos slots de app, portanto uma atualizacao OTA normal
 nao a substitui. A tabela reserva NVS e metadados OTA, dois slots de mesmo tamanho e dados
@@ -85,9 +93,23 @@ campo:
 1. identificacao/capacidade de flash da unidade fisica;
 2. associacao dos quatro fios aos nomes e polaridade eletrica, incluindo tensao maxima e comportamento
    em sensor desconectado;
-3. tamanho maximo de firmware aceitavel, validado por build, menor que 1,5 MiB;
+3. tamanho maximo de firmware aceitavel, validado por build, menor que 1,5 MiB — parcialmente
+   verificado na Etapa 6 (426.817 B, 27,1% do slot), faltando o build completo com TLS/MQTT/Telegram;
 4. tabela de particoes testada com upload, OTA, rollback/boot e persistencia LittleFS antes de uso
    em campo.
 
 **Bloqueio remanescente:** nao ativar tabela OTA/LittleFS nem usar em campo ate capacidade real de
 flash, tamanho do firmware e interface eletrica estarem verificados.
+
+### Verificacao de build (Etapa 6)
+
+- `pio run`: SUCCESS com a tabela aplicada - flash 426.817 B de 1.572.864 B (slot de 1,5 MiB) e RAM
+  26.996 B de 327.680 B (8,2%).
+- `pio run -t buildfs`: SUCCESS; `littlefs.bin` com 917.504 B, exatamente os 896 KiB da particao, o que
+  prova que a tabela e localizada e dimensionada pelo `mklittlefs`.
+- `partitions.bin` gerado e decodificado: `nvs` `0x009000`/20 KiB, `otadata` `0x00E000`/8 KiB, `app0`
+  `0x010000`/1536 KiB (subtipo `0x10`), `app1` `0x190000`/1536 KiB (subtipo `0x11`) e `spiffs`
+  `0x310000`/896 KiB (subtipo `0x82`), sem sobreposicao.
+- Estado do bloqueio: a tabela esta aplicada ao build, mas o conjunto nao deve ir a campo antes do
+  ensaio de OTA/rollback em placa e da verificacao da interface eletrica. O paragrafo anterior
+  ("Bloqueio remanescente") descreve o estado da Etapa 2 e foi superado por esta secao.

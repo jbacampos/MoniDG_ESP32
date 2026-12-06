@@ -21,3 +21,30 @@ constexpr uint32_t INPUT_SAMPLE_MS = 100;
 constexpr uint32_t INPUT_DEBOUNCE_MS = 150;
 constexpr uint32_t INPUT_STABILIZE_MS = 400;
 constexpr uint32_t INPUT_STABILIZE_MAX_MS = INPUT_STABILIZE_MS + (4UL * INPUT_DEBOUNCE_MS);
+
+// -----------------------------------------------------------------------------
+// Time source / NTP
+//
+// configTzTime() exists in the ESP32 core as well, so the ESP8266 call keeps its
+// meaning (SNTP reference clock). TsKind semantics are unchanged: before the
+// first sync a timestamp is SessionMillis, never a fabricated epoch.
+// -----------------------------------------------------------------------------
+
+constexpr char NTP_SERVER[] = "pool.ntp.org";
+constexpr char TZ_BRASILIA[] = "<-03>3"; // America/Sao_Paulo (UTC-3, no DST)
+
+// -----------------------------------------------------------------------------
+// LittleFS files
+//
+// Same names and formats as the ESP8266 source. The ESP32 filesystem starts
+// empty (a LittleFS image from the ESP8266 is never transplanted or read).
+// -----------------------------------------------------------------------------
+
+constexpr char STATE_FILE[] = "/state.bin";
+constexpr char STATE_TMP[] = "/state.tmp";
+constexpr char PENDING_FILE[] = "/pending.bin";
+constexpr char PENDING_TMP[] = "/pending.tmp";
+
+// Approximate budget for the ThingsBoard append-only log (~512 KB). Exceeding it
+// refuses the append (gap counter) instead of dropping history silently.
+constexpr uint32_t TB_LOG_BUDGET_BYTES = 512UL * 1024UL;

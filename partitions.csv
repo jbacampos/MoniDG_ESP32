@@ -1,0 +1,35 @@
+# ============================================================================
+#  MoniDG_ESP32 - tabela de particoes com DOIS slots de aplicacao (OTA)
+#
+#  ESP32 DevKit V1 / ESP32-WROOM-32, 4 MiB de flash. Layout aprovado em
+#  docs/HARDWARE_OTA_DECISIONS.md (Etapa 2): dois slots de 1,5 MiB para OTA e
+#  896 KiB de LittleFS para state.bin e pending.bin.
+#
+#  Layout (offsets conferidos, sem sobreposicao):
+#    nvs        20 KiB   @0x09000
+#    otadata     8 KiB   @0x0E000   (selecao do slot de boot)
+#    app0     1536 KiB   @0x10000   (ota_0)
+#    app1     1536 KiB   @0x190000  (ota_1)
+#    spiffs    896 KiB   @0x310000  (LittleFS: state.bin, pending.bin)
+#    reserva    64 KiB   @0x3F0000  (nao usada por esta tabela)
+#
+#  NOME/SUBTIPO "spiffs" e obrigatorio, nao e escolha de estilo: no core
+#  Arduino 2.0.17 o LittleFS (libraries/LittleFS/src/LittleFS.h) monta a
+#  particao de label "spiffs" por padrao. Renomear para "littlefs" faz o
+#  LittleFS.begin() falhar na montagem - pela regra "nunca formatar
+#  automaticamente", o firmware entao roda sem persistencia.
+#
+#  ATENCAO: trocar a tabela move a regiao do LittleFS. O conteudo anterior
+#  (state.bin, pending.bin) deixa de ser legivel no primeiro boot; o firmware
+#  NAO formata nada. Na bancada, uma unica vez:
+#      pio run -t upload
+#      pio run -t uploadfs
+#  Atualizacoes OTA posteriores reescrevem apenas app0/app1 e preservam o
+#  LittleFS.
+# ============================================================================
+# Name,   Type, SubType, Offset,   Size,     Flags
+nvs,      data, nvs,     0x9000,   0x5000,
+otadata,  data, ota,     0xE000,   0x2000,
+app0,     app,  ota_0,   0x10000,  0x180000,
+app1,     app,  ota_1,   0x190000, 0x180000,
+spiffs,   data, spiffs,  0x310000, 0xE0000,

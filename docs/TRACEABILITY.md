@@ -83,3 +83,62 @@ firmware, configuracao/segredos ou APIs ESP8266 foi portado nesta etapa.
 - Nao houve teste de bancada: confirmar nivel/tensao, polaridade, estado desconectado, ruido, boot e
   debounce com a placa/interface reais antes de ligar sinais de campo. Pinos de strapping, flash,
   UART e entrada-only nao foram usados.
+
+## Etapa 6 — persistencia LittleFS ESP32
+
+Arquivos portados nesta etapa (`Monitora_DG` -> `MoniDG_ESP32`):
+
+| Arquivo | SHA-256 da origem | SHA-256 no projeto novo | Situacao |
+|---|---|---|---|
+| `include/tb_queue.h` | `4552E4FFDBE9E66329DC05C703F357B50E6B5BB4CAF571579D6B663347FA9A44` | `4552E4FFDBE9E66329DC05C703F357B50E6B5BB4CAF571579D6B663347FA9A44` | identico |
+| `include/time_source.h` | `A6E33F3B7634264FBF55A2622C326D07BA41FF6283FDE7D74750558E04F1FE1C` | `A6E33F3B7634264FBF55A2622C326D07BA41FF6283FDE7D74750558E04F1FE1C` | identico |
+| `src/state_store.cpp` | `5444B81B66417F89458D4019FBE1906973E37879E3B1E237E0744662A35C9339` | `A89284F0F79C0E3D0F41CA5EBE5F7E71EEA3C64BF641209F0637FA5D47159F6E` | adaptado (2 deltas) |
+| `src/tb_queue.cpp` | `7AEA1468C7CDC6008229119095341F04610CF22C33C7C4A3267C052A8B0CD912` | `72FE500834B4964EDE90475B7FE10604364FEEF383554DE594909B8C2C2CEAE3` | adaptado (1 delta) |
+| `src/time_source.cpp` | `D9F787C64741520065C7B96DB627B0476DE47D84AE9E542A98AC513BF8CF6386` | `3BE5FA71095B0851F183D843A5579D791E3EC784C3DF483A5ED5F07308C0B644` | somente comentario |
+
+### Deltas registrados (sem mudanca de formato persistido)
+
+1. `state_store.cpp` — `LittleFS.begin(false)` explicito (mesmo comportamento do default, agora
+   documentado) e mensagem de montagem falha com a instrucao `pio run -t uploadfs`, no padrao do
+   `MoniRes_ESP32`; `writeReplacing()` passou a verificar o tamanho do arquivo final (leitura de
+   volta) apos o rename. `state.bin` continua sendo o mesmo registro `PersistedState`, sem CRC e sem
+   slots A/B, com a mesma migracao por tamanho conhecido (60/68/76/84/120/636 -> 764 bytes).
+2. `tb_queue.cpp` — a checagem de espaco livre passou de `FSInfo`/`LittleFS.info()` (depreciado no
+   core 2.0.17) para `LittleFS.totalBytes()`/`usedBytes()`, mantendo a margem de 4 KiB; `append()`
+   confere o tamanho final do arquivo no mesmo handle. O formato `pending.bin` (magic `RDG2`,
+   registros de 16 bytes, `RDG1` e legado de 12 bytes), o reparo de cauda parcial, a migracao e as
+   transformacoes `ToLost`/`Resolve`/`Sanitize` foram preservados linha a linha.
+3. `time_source.cpp` — apenas um comentario novo; `configTzTime()`, `time()` e `localtime_r()` tambem
+   existem no core ESP32, entao o codigo de relogio e o mesmo. Portado nesta etapa por ser
+   dependencia de compilacao de `tb_queue.cpp`; o aceite da Etapa 7 (timestamps/payload) continua
+   pendente.
+
+`include/state_store.h` permanece byte a byte igual a origem (mesma copia da Etapa 4).
+
+### Build, particoes e filesystem
+
+- `partitions.csv` novo, com a tabela aprovada: `nvs` 20 KiB, `otadata` 8 KiB, `app0`/`app1` de
+  1536 KiB e `spiffs` (LittleFS) de 896 KiB. Nome/subtipo `spiffs` e obrigatorio: em
+  `framework-arduinoespressif32` 2.0.17, `LittleFSFS::begin()` monta o label `"spiffs"`
+  (`libraries/LittleFS/src/LittleFS.h`).
+- `pio run` (espressif32, core 2.0.17): **SUCCESS**. Flash 426.817 bytes de 1.572.864 (27,1% do slot
+  de 1,5 MiB); RAM 26.996 de 327.680 (8,2%).
+- `pio run -t buildfs`: **SUCCESS**; `littlefs.bin` com 917.504 bytes (896 KiB exatos), provando que a
+  particao do filesystem e localizada e dimensionada pela tabela.
+- `partitions.bin` gerado (3 KiB) decodificado: `nvs` 0x009000/20 KiB; `otadata` 0x00E000/8 KiB;
+  `app0` 0x010000/1536 KiB (subtype 0x10); `app1` 0x190000/1536 KiB (subtype 0x11); `spiffs`
+  0x310000/896 KiB (subtype 0x82). Sem sobreposicao; os 64 KiB finais (0x3F0000-0x400000) ficam
+  fora da tabela, como reserva.
+- Harness host reexecutado nesta etapa (binario compilado em 28/11, fontes inalterados): **440
+  verificacoes, 0 falhas**. Nao foi possivel recompilar nesta maquina: `clang++` 18 existe, mas sem
+  o SDK da Microsoft (`stdio.h` nao encontrado) e sem MSYS2/MinGW.
+
+### Limitacoes registradas
+
+- Nenhum ensaio em placa: montagem do LittleFS, `pio run -t uploadfs`, queda de energia durante
+  `append`/rename, falta de espaco, `state.bin` de tamanho desconhecido e migracao de formato ainda
+  precisam ser exercitados na bancada.
+- `src/main.cpp` e um alvo de bancada: persiste a transicao confirmada e imprime o uso do filesystem
+  a cada 60 s. Nao ha fila sendo consumida (isso e da Etapa 9) nem snapshot de boot.
+- O arquivo `/env.tag` (separacao de ambientes de credencial) e as constantes de `tbLogHead`
+  pertencem as etapas de credenciais/telemetria e nao foram portados ainda.

@@ -72,3 +72,64 @@
 - Acrescentado teste host puro da normalizacao ACTIVE-HIGH/inversao. Build PlatformIO passou; harness
   passou com 440 verificacoes e 0 falhas. Leitura real, inversoes de campo, ruido e estabilizacao
   continuam a requerer bancada.
+
+## Decisoes herdadas do MoniRes_ESP32 (referencia para as etapas seguintes)
+
+O responsavel definiu (2026-12-06) que, **em caso de duvida**, a implementacao de referencia e a do
+`MoniRes_ESP32`. As escolhas abaixo ficam registradas agora e serao aplicadas nas etapas indicadas;
+nenhuma delas altera as regras funcionais invariaveis deste projeto.
+
+1. **Acesso a Telegram e ThingsBoard (Etapas 9-11)**: `WiFiClientSecure` + `setCACert()` com a CA
+   embutida em header proprio (padrao `telegram_ca.h`, `tb_ca_cert.h`, `github_ota_ca.h`).
+   **Nao se usa `setInsecure()`**: certificado, hostname e SNI sempre validados. No ESP8266 atual o
+   ThingsBoard usa `setInsecure()`; no ESP32 isso sera endurecido, nao relaxado.
+2. **`secrets.h` (Etapas 8-10)**: um unico `include/secrets.h` (nao versionado) com valores
+   `constexpr char ...[]`, modelo versionado em `include/secrets.h.example` usando placeholders
+   `COLOQUE_...`, e um `include/credentials.h` que deriva `ACTIVE_*` de um unico `USE_TEST_ENDPOINTS`
+   via `selectValue()`/`constexpr`, mais os helpers `*Pending()` que impedem tentar conectar com
+   credencial nao preenchida. Adaptacao necessaria: no `MoniRes` o seletor deriva de `OPERATION_MODE`;
+   aqui o seletor continua sendo o `TEST_MODE` do `Monitora_DG` (uma unica chave, em `config.h`).
+3. **LittleFS (Etapa 6, concluida)**: `LittleFS.begin(false)` (nunca formata automaticamente),
+   `board_build.filesystem = littlefs` + `partitions.csv` + `pio run -t uploadfs` documentado na
+   primeira gravacao, espaco livre por `totalBytes()`/`usedBytes()` (nao pelo `FSInfo` depreciado) e
+   leitura de volta do que foi gravado. A arquitetura de dados continua a do `Monitora_DG`: `state.bin`
+   (temporario + rename) e `pending.bin` append-only, **sem CRC e sem slots A/B**.
+4. **Motivo de boot (Etapas 9/12)**: adotar o padrao do `MoniRes`: `ResetCause` com os mesmos valores
+   numericos de `esp_reset_reason_t`, codigos `BOOT_REASON_*` estendidos (brownout, task watchdog,
+   interrupt watchdog, OTA) e classificacao PURA testavel no host. O marcador de OTA vai para a NVS
+   (`Preferences`, `ota_marker` - dois marcadores: `request` com `force` e `applied`), nao para o
+   LittleFS. O `classifyBootReason()` por string do `Monitora_DG` (que depende de
+   `ESP.getResetReason()`) sera substituido; o codigo numerico publicado em `reboot_reason` continua o
+   mesmo contrato de telemetria.
+5. **Diagnostico de heap (Etapas 9-12)**: no lugar do `heap_diag.h`/BearSSL (`getMaxFreeBlockSize`,
+   `getHeapFragmentation`, stack thunk), usar `ESP.getFreeHeap()`/`ESP.getMinFreeHeap()` como no
+   `MoniRes`, junto do uptime e do RSSI ja registrados.
+6. **OTA (Etapa 12)**: protocolo do `github_ota` do `MoniRes`: CA propria, um `WiFiClientSecure` por
+   salto de redirecionamento, endpoint estavel do asset, checagem de versao e **opcao `force`**
+   (`/ota force`), com o marcador persistido em NVS para nao repetir a tentativa em ciclo. A tabela de
+   particoes do projeto continua a aprovada na Etapa 2 (`docs/HARDWARE_OTA_DECISIONS.md`).
+
+## Etapa 6 — persistencia LittleFS
+
+- `partitions.csv` aplicado ao build com a tabela aprovada na Etapa 2. Detalhe tecnico descoberto e
+  registrado: no core Arduino 2.0.17 o `LittleFS.begin()` monta a particao de label **`spiffs`**
+  (`libraries/LittleFS/src/LittleFS.h`), portanto nome e subtipo da particao de dados sao `spiffs`.
+  Usar `littlefs` como nome/subtipo faria a montagem falhar - e, pela regra de nunca formatar
+  automaticamente, o dispositivo operaria sem persistencia.
+- `src/state_store.cpp` e `src/tb_queue.cpp` portados; `include/tb_queue.h` e `include/time_source.h`
+  copiados identicos; `src/time_source.cpp` portado como dependencia de compilacao de `tb_queue.cpp`
+  (o aceite de timestamps continua na Etapa 7).
+- Adaptacoes registradas em `docs/TRACEABILITY.md` (dois deltas em `state_store.cpp`, um em
+  `tb_queue.cpp`, um comentario em `time_source.cpp`). Nenhuma muda o formato persistido nem a
+  politica: sem CRC, sem A/B, sem formatacao automatica, sem descarte silencioso.
+- `include/config.h` recebeu somente o necessario desta etapa: `NTP_SERVER`/`TZ_BRASILIA`, os quatro
+  caminhos de arquivo e `TB_LOG_BUDGET_BYTES`. `ENV_TAG_FILE`, as constantes de Telegram/ThingsBoard e
+  `TB_HEAD_SAVE_EVERY` chegam com as etapas de credenciais/telemetria.
+- `src/main.cpp` virou alvo de bancada da persistencia: monta o FS (sem formatar), carrega o estado,
+  recupera `pending.bin`, persiste cada transicao confirmada (evento antes de `state.bin`) e imprime o
+  uso do filesystem a cada 60 s. Falha de armazenamento nao interrompe a aquisicao dos GPIOs.
+- Validacao: `pio run` SUCCESS (426.817 B de 1.572.864 B no slot de 1,5 MiB; RAM 8,2%);
+  `pio run -t buildfs` SUCCESS com `littlefs.bin` de 917.504 B (896 KiB); `partitions.bin` decodificado
+  confere offsets/subtipos. Harness host: **440 verificacoes, 0 falhas**.
+- Pendente: ensaio de bancada (upload do FS, queda de energia durante `append`/rename, falta de espaco,
+  `state.bin` de tamanho desconhecido, migracao de formato) e o teste real de OTA/rollback.
