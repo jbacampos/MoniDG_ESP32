@@ -402,6 +402,89 @@ Wi-Fi o build ja ocupa 51,6% do slot, e TLS/MQTT/Telegram ainda nao entraram.
 - TLS/MQTT (Etapa 9) e Telegram (Etapa 10) ainda nao entraram.
 
 
+## Etapa 9 - ThingsBoard (MQTT sobre TLS) e fila de telemetria
+
+Escopo do plano: adaptar MQTT/TLS e as APIs de rede ao ESP32, preservando snapshots de boot,
+transicoes dos quatro sinais, historico offline em ordem, timestamps originais, `reboot_reason`,
+heartbeat e comportamento com fila cheia; medir a duracao das chamadas de rede e confirmar que nao ha
+perda de monitoramento dos GPIOs.
+
+### Arquivos
+
+| Arquivo | Origem | Situacao |
+|---|---|---|
+| `include/telemetry.h` | `Monitora_DG` | adaptado (comentario de `closeConnection`) |
+| `src/telemetry.cpp` | `Monitora_DG` | adaptado (TLS do core ESP32, CA propria, `setTimeout` em segundos, client id por efuse) |
+| `include/tb_ca_cert.h` | `MoniRes_ESP32` | **copia identica** (`ShA-256 1ABF25C3...`, conferido) - e a CA do mesmo broker `mqtt.datalog.top` |
+| `include/boot_reason.h` | **novo** | classificador PURO `esp_reset_reason` -> codigo publicado (decisao 4) |
+| `include/config.h` | novo conteudo | `ENV_TAG_FILE`, `TB_HEAD_SAVE_EVERY`, `MQTT_RECONNECT_MS/MAX`, `TB_HEARTBEAT_MS`, `ALIVE_INTERVAL_MS`, `REDE_FAIL_GRACE_MS`, topico e chaves do payload |
+| `src/main.cpp` | adaptado | `enqueue`, `handleTransition`, `serviceRedeFailGrace`, `reconcileBoot`, `updateAlive`, `publishPendingTb`, fence de ambiente e diagnostico de bloqueio |
+| `platformio.ini` | novo conteudo | `lib_deps = knolleary/PubSubClient@^2.8` |
+| `test/host/test_logic.cpp` | acrescimo | `testResetCauseMapping()` (18 verificacoes) |
+
+### Deltas registrados
+
+1. **TLS endurecido**: `WiFiClientSecure::setCACert(DATALOG_MQTT_CA)` com a CA do broker. O ESP8266
+   usava `setInsecure()` para ThingsBoard; nao ha `setInsecure()` neste codigo (decisao 1 herdada).
+2. `tlsClient.setTimeout()` no ESP32 conta em **segundos** (no ESP8266 era milissegundos): o valor de
+   referencia de 1500 ms virou `2`. `setHandshakeTimeout(10000)` foi acrescentado para limitar o caso
+   patologico de handshake pendurado.
+3. `setBufferSizes(4096, 512)` (BearSSL do ESP8266) **removido**: nao existe no core ESP32; o
+   `closeConnection()` libera socket + contexto TLS para a Etapa 12.
+4. `String(ESP.getChipId(), HEX)` (nao existe no ESP32) -> `DEVICE_ID` + a metade do MAC do dispositivo
+   lida do efuse (`DG-01-B471F0`).
+5. `heapDiag()` do ESP8266 -> `ESP.getFreeHeap()` direto (decisao 5: sem `heap_diag.h`).
+6. `publishPendingTb()` publica **UM** registro por iteracao (a origem tambem) e nunca trunca a fila com
+   registros pendentes; ao drenar, a fila e **recriada com o header** (`resetQueueKeepingHeader()`).
+   Motivo descoberto em bancada: deixar `pending.bin` ausente faz cada `count()`/`readAt()` falhar o
+   `open()` e o VFS do ESP32 imprimir `[E][vfs_api.cpp] open(): ... does not exist` (log nao silenciavel)
+   - foram 9.389 linhas em 50 s no primeiro ensaio.
+7. **Revisao exigida pelo aceite** (operacao sincrona que ameaca a aquisicao): o connect MQTT e um
+   handshake TLS sincrono e foi medido em **2,8 s a 7,9 s** nesta placa. Mitigacoes aplicadas: a
+   amostragem vem ANTES de qualquer chamada de rede no loop; `setHandshakeTimeout(10000)`; e backoff
+   exponencial 5 -> 10 -> 20 -> 40 -> 60 s (cap) enquanto o broker esta fora, resetando no sucesso.
+   O diagnostico imprime o **maior intervalo entre amostras** e avisa quando passa de 350 ms.
+8. `reboot_reason` por CODIGO: `classifyResetCause(esp_reset_reason(), marcadorOTA)` em
+   `include/boot_reason.h`, `static_assert` no firmware conferindo os valores de `esp_reset_reason_t`.
+   O classificador por string de `types.h` continua intacto (arquivo identico a origem) e testado.
+
+### Build
+
+| Item | Valor |
+|---|---|
+| `pio run` | **SUCCESS**, zero warnings |
+| Flash | **969.649 B de 1.572.864 B (61,6% do slot de 1,5 MiB)** |
+| RAM | **48.336 B de 327.680 B (14,8%)** |
+| Harness host | **493 verificacoes, 0 falhas** (475 + 18) |
+
+### Evidencia de bancada (2026-12-08, COM3, unidade `24:62:AB:F0:71:B4`)
+
+| Ensaio | Resultado |
+|---|---|
+| Conexao TLS com CA propria | `TB: mqtt conectado (client=DG-01-B471F0, heap=203436)`; `connect fim ok=1` |
+| Replay ordenado do historico | 13 registros publicados em ordem, `head=0..12`, 3-5 ms cada (`publishPending fim ok=1`) |
+| Fila drenada | `pending.bin=4 B (0 reg)` apos o dreno; arquivo recriado com header |
+| Boot snapshot | `evento ts=SessionMillis value=2029 reboot=1` e `STATE: head=0 gaps=0 | boot_reason=1 (Energizacao)` |
+| Heartbeat | `v1/devices/me/attributes` a cada `TB_HEARTBEAT_MS` com `last_alive`, `uptime_s`, `wifi_rssi` |
+| **Broker indisponivel** | `mqtt falhou (state=-2)`; backoff 5 -> 10 -> 20 -> 40 -> 60 s (cap) visivel na serial |
+| Fila preservada com o broker fora | `pending.bin=36 B (2 reg)` durante toda a indisponibilidade (nada descartado) |
+| **Continuidade da aquisicao** | broker fora: `LOOP: maior intervalo entre amostras = 638ms`; broker ativo (handshake): **7920 ms** - o valor real do bloqueio, medido |
+| NTP independente do TB | `RELOGIO: sincronizado via NTP - 08/12/2026 14:07` com o broker fora |
+
+### Limitacoes registradas
+
+- O connect MQTT e **sincrono**: durante o handshake (2,8-7,9 s medidos) a amostragem para. Um pulso
+  inteiramente contido nessa janela pode ser perdido; um nivel mantido e lido na amostra seguinte. A
+  solucao estrutural (rede numa task FreeRTOS no segundo nucleo, com o estado protegido) fica registrada
+  para a Etapa 13, junto do ensaio prolongado.
+- Uma linha `[E][vfs_api.cpp] open(): /littlefs/pending.bin does not exist` continua aparecendo **uma vez**
+  a cada dreno completo da fila (o `begin()` sonda o arquivo antes de recriar). Nao e silenciavel.
+- Telegram (Etapa 10/11) ainda nao existe: os pontos do `reconcileBoot`/`handleTransition` que pertencem a
+  ele estao marcados no codigo.
+- Codigos publicados de `reboot_reason` sem granularidade para brownout/task-wdt/int-wdt (decisao
+  registrada em `MIGRATION_DECISIONS.md`).
+
+
 Convencao de fim de linha (importante para a verificacao por hash): os arquivos copiados da origem
 mantem **LF**, para que o SHA-256 continue comparavel ao `Monitora_DG`; os arquivos criados nesta
 migracao (`include/config.h`, `src/main.cpp`, `src/input_monitor.*`, docs) usam CRLF. Converter um

@@ -190,3 +190,31 @@ nenhuma delas altera as regras funcionais invariaveis deste projeto.
   funcionamento nao exercitada (mesmo caminho de codigo da indisponibilidade).
 
 
+
+## Etapa 9 — ThingsBoard (MQTT sobre TLS) e fila de telemetria
+
+- **TLS do broker**: `WiFiClientSecure` + `setCACert(DATALOG_MQTT_CA)` (`include/tb_ca_cert.h`, copiado
+  identico do `MoniRes_ESP32`, que usa o mesmo `mqtt.datalog.top`). **Sem `setInsecure()`** — esta e a
+  decisao 1 herdada e o endurecimento do ThingsBoard que no ESP8266 era insecure. `setTimeout()` no ESP32
+  conta em SEGUNDOS (o de referencia era 1500 ms) e `setHandshakeTimeout(10000)` limita o caso patologico.
+- **Motivo do boot por codigo** (decisao 4): `include/boot_reason.h` traduz `esp_reset_reason()` para o
+  codigo ESTAVEL de `RebootReason`, com o marcador de OTA tendo prioridade. `types.h` continua byte a byte
+  identico a origem: a granularidade de brownout/task-wdt/int-wdt (que exigiria codigos novos) fica
+  **pendente**. O numero publicado nao muda.
+- **Fila**: um registro por iteracao, somente a partir de `tbLogHead`, nunca truncando com registros
+  pendentes; `tbLogHead` persistido a cada `TB_HEAD_SAVE_EVERY` (at-least-once). Registro em
+  `SessionMillis` NAO e publicado (espera a conversao para `Epoch`) — nunca se inventa epoch. Ao drenar, a
+  fila e recriada COM header (ver delta 6 na rastreabilidade: sem isso o VFS do ESP32 inunda a serial).
+- **Fence de ambiente**: `ENV_TAG_FILE` (`/env.tag`) gravado em todo boot; um store do outro ambiente e
+  descartado com log explicito (nunca silencioso), e um store sem tag e adotado sem perda (migracao).
+- **Operacao sincrona — revisao exigida pelo aceite**: o connect MQTT e um handshake TLS sincrono medido
+  em 2,8-7,9 s. Decisao tomada: manter o connect sincrono (como a origem), mas (a) amostrar ANTES de
+  qualquer chamada de rede, (b) limitar o handshake, (c) backoff 5->60 s enquanto o broker esta fora, e
+  (d) medir e imprimir o maior intervalo entre amostras como evidencia permanente. A passagem da rede para
+  uma task FreeRTOS no segundo nucleo fica para a Etapa 13, com o ensaio prolongado.
+- **Botao de boot**: o snapshot de boot e obrigatorio, carrega `reboot_reason` e e o primeiro registro da
+  fila; `reconcileBoot()` cobre imagem ausente, janela de graca pendente e retorno observado so no boot
+  (CASE C: instante reconciliado no boot, nunca retro-datado).
+- **Estado**: publicacao real verificada (13 registros em ordem com o ThingsBoard ativo) e comportamento
+  com o broker indisponivel verificado (nenhuma perda de fila, aquisicao seguindo, NTP independente).
+

@@ -28,9 +28,13 @@ O projeto original permanece como referencia e nao deve ser editado por esta mig
   ambiente. **Validado em placa em 2026-12-08**: conexao real, NTP real, rede indisponivel e reconexao,
   com transicoes persistidas mesmo com a rede fora (ver `docs/TRACEABILITY.md`). Wi-Fi levou o firmware a
   51,6% do slot de 1,5 MiB.
-- Firmware funcional ainda nao portado: nao ha MQTT, Telegram nem OTA.
-  `src/main.cpp` e, nesta etapa, um alvo de bancada que persiste cada transicao confirmada, mostra a
-  classificacao (`TsKind`) e a ordem dos instantes que serao publicados, e o estado da rede.
+- Etapa 9: ThingsBoard (MQTT sobre TLS, **CA propria do broker, sem `setInsecure()`**) e a fila de
+  telemetria: boot snapshot com `reboot_reason`, transicoes, replay offline **em ordem**, heartbeat,
+  fence de ambiente (`/env.tag`) e at-least-once do `tbLogHead`. **Validado em placa em 2026-12-08**:
+  13 registros publicados em ordem com o broker ativo e nenhuma perda de fila com o broker fora.
+  Firmware em 61,6% do slot de 1,5 MiB.
+- Firmware funcional ainda nao portado: Telegram (Etapas 10/11) e OTA (Etapa 12).
+  `src/main.cpp` continua sendo um alvo de bancada, mas ja com a cadeia completa de dados.
 - Nenhuma credencial real deve ser copiada para este projeto ou versionada - ver "Credenciais".
 
 ## Credenciais (obrigatorio antes de compilar)
@@ -100,35 +104,35 @@ um log de bancada possa ser ligado ao binario exato que o produziu (o MD5 muda c
 
 ```text
 ==================================================================
- MoniDG_ESP32 - Etapa 8 - Wi-Fi nao bloqueante
- fw=1.6.1 dev=DG-01 plataforma=ESP32 build=Dec  8 2026 12:20:36
+ MoniDG_ESP32 - Etapa 9 - ThingsBoard (MQTT/TLS) e fila
+ fw=1.6.1 dev=DG-01 plataforma=ESP32 build=Dec  8 2026 14:11:17
 ==================================================================
 CHIP  : ESP32-D0WDQ6 rev 1 | 2 nucleos @ 240 MHz
-FLASH : 8192 KiB | sketch 818272 B
-SLOT  : app0 @0x010000 (1536 KiB, subtipo 0x10) | livre no slot 1127872 B
-MD5   : e03a731c3a787762398f54c4d10c63ad
+FLASH : 8192 KiB | sketch 976224 B
+SLOT  : app0 @0x010000 (1536 KiB, subtipo 0x10) | livre no slot 1119112 B
+MD5   : 8a08a31576c3a8c7069982197537a2df
 CORE  : Arduino 2.0.17 | ESP-IDF v4.4.7-dirty
 MAC   : 24:62:AB:F0:71:B4
 BOOT  : POWERON (1)
-HEAP  : livre 299412 B | min 289848 B | total 325044 B
+HEAP  : livre 295492 B | min 285800 B | total 323588 B
 GPIO  : redeDisp=25 alimRede=26 offgrid=32 gerador=33 | active-high | inv=0000
 TEMPO : amostra 100 ms | debounce 150 ms | estabilizacao 400..1000 ms
 REDE  : STA | ambiente=TESTE | ssid="DispIoT" | credencial=ok
 ==================================================================
-[   645][E][vfs_api.cpp:182] remove(): /state.tmp does not exists or is directory
 STATE: state.bin carregado.
-[   659][E][vfs_api.cpp:182] remove(): /pending.tmp does not exists or is directory
-HISTORICO: timestamps de sessao anterior marcados como LostSession.
-STATE: timestamps persistidos rebaixados para LostSession.
 REDE: conectando a "DispIoT" (ambiente TESTE)
-[  1740] Entradas iniciais: rede=1 alim_rede=0 offgrid=0 gerador=1
-[  1740] Estado persistido: rede=1 alim_rede=0 offgrid=0 gerador=1
-STATE: head=0 gaps=0
-[  1775] boot: RELOGIO sem referencia - timestamps em millis desta sessao (TsKind=SessionMillis)
-[  1775] boot: wifi=CONNECTED ip=192.168.68.68 rssi=-60 dBm | ntp=0 | credencial=ok
-[  1827] boot: FS total=917504 used=16384 livre=901120 | pending.bin=148 B (9 reg) | head=0 | gaps=0
-[  2177] boot: hist[7] kind=Epoch ts=1796748675877 rede=1 alimRede=0 offgrid=0 gerador=0 reboot=0 ordem=ok
-[  2210] boot: hist total=9 | head=0 | impressos=9 | fora-de-ordem=0
+[  1965] evento ts=SessionMillis value=1965 reboot=1
+STATE: head=0 gaps=0 | boot_reason=1 (Energizacao)
+[  2214] boot: RELOGIO sem referencia - timestamps em millis desta sessao (TsKind=SessionMillis)
+[  2410] RELOGIO: sincronizado via NTP - 08/12/2026 14:09 (epoch=1796749794.000)
+[  5000] TB: connect inicio
+[ 10902] TB: mqtt conectado (client=DG-01-B471F0, heap=203360)
+[ 10903] TB: connect fim ok=1 duracao=5903ms
+[ 10925] TB: publishPending fim head=0 ok=1 duracao=4ms
+[ 10954] TB: publishPending fim head=1 ok=1 duracao=3ms
+[ 10983] TB: publishPending fim head=2 ok=1 duracao=3ms
+[ 11013] TB: publishPending fim head=3 ok=1 duracao=4ms
+[ 62288] LOOP: maior intervalo entre amostras = 7920ms (nominal 100ms)
 ```
 
 - `RELOGIO sem referencia` = nenhuma referencia de relogio ainda: todo carimbo novo sai como
@@ -176,6 +180,21 @@ aceite - a conversao dos registros **desta** sessao:
    conversao tem de bater ao milissegundo com `epoch - (millisNoSync - millisDoEvento) / 1000`;
 5. volte os dois valores para **0**, grave de novo e confirme que o banner nao tem linha `BENCH`.
 
+## ThingsBoard (Etapa 9)
+
+- Topicos: `v1/devices/me/telemetry` (historico) e `v1/devices/me/attributes` (heartbeat `last_alive`,
+  `uptime_s`, `wifi_rssi`).
+- Payload: `{"ts": <epoch em ms>, "values": {...}}` para `Epoch`; `{"ts_unknown": true, ...}` para
+  `LostSession` — **nunca** um epoch inventado. O snapshot de boot acrescenta `reboot_reason` (numerico).
+- TLS com a CA do proprio broker (`include/tb_ca_cert.h`), **sem `setInsecure()`**.
+- `tbLogHead` e persistido a cada `TB_HEAD_SAVE_EVERY` (16) publicacoes: at-least-once. A fila so e
+  truncada quando drena e e recriada com o header imediatamente.
+- Broker fora: `mqtt falhou`, backoff de 5 s ate 60 s e a fila cresce em `pending.bin` — nada e
+  descartado, e a aquisicao dos GPIOs continua.
+- O connect TLS e **sincrono** (2,8 a 7,9 s medidos nesta placa). O diagnostico
+  `LOOP: maior intervalo entre amostras` imprime esse bloqueio em todo log, e a amostragem acontece
+  antes de qualquer chamada de rede.
+
 ## Particoes
 
 `partitions.csv` (4 MiB, aprovada em `docs/HARDWARE_OTA_DECISIONS.md`): NVS 20 KiB, otadata 8 KiB,
@@ -214,7 +233,7 @@ g++ -std=c++1z -Wall -Wextra -Iinclude test/host/test_logic.cpp -o test/host/tes
 .\test\host\test_logic.exe
 ```
 
-Resultado atual: **475 verificacoes, 0 falhas** (440 da linha de base + 35 da suite
-`testSessionLifecycle()` da Etapa 7). A suite de dimensionamento de `getUpdates()` e
+Resultado atual: **493 verificacoes, 0 falhas** (475 das etapas anteriores + 18 da suite
+`testResetCauseMapping()` da Etapa 9). A suite de dimensionamento de `getUpdates()` e
 compilada apenas quando `ArduinoJson` esta disponivel no include path do host (`-I<arduinojson>/src`).
 Consulte `docs/TRACEABILITY.md` para hashes, escopo e pendencias.

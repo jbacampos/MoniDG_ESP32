@@ -20,6 +20,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "boot_reason.h"
 #include "env_tag.h"
 #include "input_group.h"
 #include "ota_asset.h"
@@ -484,6 +485,53 @@ void testSessionLifecycle() {
    EXPECT(synced.alive.timestamp.value == epochAtSync);
    EXPECT(synced.tgTimestamp.value == epochAtSync + 1);
    EXPECT(synced.redeFailStarted.value == epochAtSync + 2);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Etapa 9: motivo do reset (esp_reset_reason) -> codigo ESTAVEL publicado em reboot_reason.
+// ---------------------------------------------------------------------------------------------
+void testResetCauseMapping() {
+   EXPECT(classifyResetCause(RESET_CAUSE_POWERON, false) == REBOOT_REASON_POWER_ON);
+   EXPECT(classifyResetCause(RESET_CAUSE_EXT, false) == REBOOT_REASON_EXTERNAL_SYSTEM);
+   EXPECT(classifyResetCause(RESET_CAUSE_SW, false) == REBOOT_REASON_SOFTWARE_RESTART);
+   EXPECT(classifyResetCause(RESET_CAUSE_PANIC, false) == REBOOT_REASON_EXCEPTION);
+   EXPECT(classifyResetCause(RESET_CAUSE_INT_WDT, false) == REBOOT_REASON_SOFTWARE_WATCHDOG);
+   EXPECT(classifyResetCause(RESET_CAUSE_TASK_WDT, false) == REBOOT_REASON_SOFTWARE_WATCHDOG);
+   EXPECT(classifyResetCause(RESET_CAUSE_WDT, false) == REBOOT_REASON_HARDWARE_WATCHDOG);
+   EXPECT(classifyResetCause(RESET_CAUSE_DEEPSLEEP, false) == REBOOT_REASON_DEEP_SLEEP);
+   EXPECT(classifyResetCause(RESET_CAUSE_BROWNOUT, false) == REBOOT_REASON_UNKNOWN);
+   EXPECT(classifyResetCause(RESET_CAUSE_SDIO, false) == REBOOT_REASON_UNKNOWN);
+   EXPECT(classifyResetCause(RESET_CAUSE_UNKNOWN, false) == REBOOT_REASON_UNKNOWN);
+   EXPECT(classifyResetCause(200, false) == REBOOT_REASON_UNKNOWN); // codigo fora da tabela
+
+   // O marcador de OTA persistido vence QUALQUER motivo: no ESP32 a atualizacao reinicia como
+   // SW/POWERON, exatamente como um /reboot, entao o marcador e a unica distincao possivel.
+   EXPECT(classifyResetCause(RESET_CAUSE_POWERON, true) == REBOOT_REASON_OTA);
+   EXPECT(classifyResetCause(RESET_CAUSE_SW, true) == REBOOT_REASON_OTA);
+   EXPECT(classifyResetCause(RESET_CAUSE_PANIC, true) == REBOOT_REASON_OTA);
+   EXPECT(classifyResetCause(RESET_CAUSE_UNKNOWN, true) == REBOOT_REASON_OTA);
+
+   // Contrato do texto: nenhum motivo de reset mapeia para REBOOT_REASON_NONE (que nao e publicado) e
+   // todo codigo devolvido tem descricao na tabela unica de types.h.
+   bool noneMapped = false;
+   bool allDescribed = true;
+
+   for (uint8_t cause = 0; cause <= RESET_CAUSE_SDIO; ++cause) {
+      const uint8_t code = classifyResetCause(cause, false);
+
+      if (code == REBOOT_REASON_NONE) {
+         noneMapped = true;
+      }
+
+      const char *text = rebootReasonDescription(code);
+
+      if (text == nullptr || text[0] == '\0') {
+         allDescribed = false;
+      }
+   }
+
+   EXPECT(!noneMapped);
+   EXPECT(allDescribed);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1180,6 +1228,7 @@ int main() {
    testLongOverlapIsReported();
    testTimestamps();
    testSessionLifecycle();
+   testResetCauseMapping();
    testContradictions();
    testVisualQueue();
    testVisualSendDecision();

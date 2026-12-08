@@ -42,7 +42,7 @@ constexpr uint32_t WIFI_RETRY_MS = 10000;
 
 constexpr char FIRMWARE_VERSION[] = "1.6.1";
 constexpr char DEVICE_ID[] = "DG-01";
-constexpr char FIRMWARE_STAGE[] = "Etapa 8 - Wi-Fi nao bloqueante";
+constexpr char FIRMWARE_STAGE[] = "Etapa 9 - ThingsBoard (MQTT/TLS) e fila";
 
 // -----------------------------------------------------------------------------
 // Modo de teste - a UNICA chave de roteamento teste/producao
@@ -108,3 +108,52 @@ constexpr char PENDING_TMP[] = "/pending.tmp";
 // Approximate budget for the ThingsBoard append-only log (~512 KB). Exceeding it
 // refuses the append (gap counter) instead of dropping history silently.
 constexpr uint32_t TB_LOG_BUDGET_BYTES = 512UL * 1024UL;
+
+// 1-byte file holding the environment tag (see env_tag.h / credentials.h) of the records currently
+// on flash. Rewritten at every boot; a mismatch with the active environment fences the stored
+// ThingsBoard queue and the Telegram ids/offsets from the new destination, so data written under one
+// environment can never reach the other. It is a separate file on purpose: neither state.bin nor
+// pending.bin changes layout, so this is migration-compatible.
+constexpr char ENV_TAG_FILE[] = "/env.tag";
+
+// Persist tbLogHead to flash at most every N published events (at-least-once).
+constexpr uint32_t TB_HEAD_SAVE_EVERY = 16;
+
+// -----------------------------------------------------------------------------
+// Rede / ThingsBoard (Etapa 9)
+// -----------------------------------------------------------------------------
+
+constexpr uint32_t MQTT_RECONNECT_MS = 5000;
+// Cap of the reconnect backoff while the broker is unreachable. The MQTT connect is a SYNCHRONOUS TLS
+// handshake (~3 s measured on this board), so retrying it every 5 s would keep the loop blind most of
+// the time. The interval doubles per failure up to this cap and resets on success.
+constexpr uint32_t MQTT_RECONNECT_MAX_MS = 60000;
+constexpr uint32_t TB_HEARTBEAT_MS = 60000;    // supervision heartbeat, ~60 s
+constexpr uint32_t ALIVE_INTERVAL_MS = 300000; // local alive, ~5 min
+
+// Grace window for a redeDisponivel 1 -> 0 transition. A mains blink shorter than this is treated as
+// transient: no FALTA is generated (no ThingsBoard event and no Telegram notification). The window
+// delays the CONFIRMATION only: the FALTA timestamp remains the original instant of the fall.
+constexpr uint32_t REDE_FAIL_GRACE_MS = 15000UL;
+
+// -----------------------------------------------------------------------------
+// ThingsBoard - topico e chaves do payload (identicos aos da origem)
+// -----------------------------------------------------------------------------
+
+constexpr char TB_TELEMETRY_TOPIC[] = "v1/devices/me/telemetry";
+constexpr char TB_ATTRIBUTES_TOPIC[] = "v1/devices/me/attributes";
+
+constexpr char KEY_REDE_DISP[] = "rede_disponivel";
+constexpr char KEY_ALIM_REDE[] = "alimentacao_rede";
+constexpr char KEY_ALIM_OFFGRID[] = "alimentacao_offgrid";
+constexpr char KEY_ALIM_GERADOR[] = "alimentacao_gerador";
+constexpr char KEY_TS[] = "ts";
+constexpr char KEY_TS_UNKNOWN[] = "ts_unknown";
+constexpr char KEY_LAST_ALIVE[] = "last_alive";
+constexpr char KEY_UPTIME[] = "uptime_s";
+constexpr char KEY_WIFI_RSSI[] = "wifi_rssi";
+
+// Historical marker of a boot/reboot: the NUMERIC code of the reason (see RebootReason in types.h;
+// the human Portuguese text is only for Telegram/Serial). Published only with the mandatory boot
+// snapshot; ordinary transitions never carry it.
+constexpr char KEY_REBOOT_REASON[] = "reboot_reason";

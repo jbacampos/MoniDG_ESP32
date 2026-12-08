@@ -6,15 +6,35 @@
 #include <stdio.h>
 #include <sys/time.h>
 
+#include "boot_reason.h"
 #include "config.h"
 #include "credentials.h"
+#include "env_tag.h"
 #include "input_monitor.h"
 #include "session_lifecycle.h"
 #include "state_store.h"
 #include "tb_queue.h"
+#include "telemetry.h"
 #include "time_source.h"
 #include "types.h"
 #include "wifi_manager.h"
+
+// Etapa 9 still has no Telegram: the ThingsBoard history and the boot snapshot are complete, and the
+// Telegram visual/notice parts of the same routines are marked "Etapa 11" where they belong.
+
+// The reset-cause codes replicated in include/boot_reason.h must match the platform, or the published
+// reboot_reason would silently change meaning.
+static_assert(static_cast<int>(ESP_RST_UNKNOWN) == RESET_CAUSE_UNKNOWN, "esp_reset_reason mudou (UNKNOWN)");
+static_assert(static_cast<int>(ESP_RST_POWERON) == RESET_CAUSE_POWERON, "esp_reset_reason mudou (POWERON)");
+static_assert(static_cast<int>(ESP_RST_EXT) == RESET_CAUSE_EXT, "esp_reset_reason mudou (EXT)");
+static_assert(static_cast<int>(ESP_RST_SW) == RESET_CAUSE_SW, "esp_reset_reason mudou (SW)");
+static_assert(static_cast<int>(ESP_RST_PANIC) == RESET_CAUSE_PANIC, "esp_reset_reason mudou (PANIC)");
+static_assert(static_cast<int>(ESP_RST_INT_WDT) == RESET_CAUSE_INT_WDT, "esp_reset_reason mudou (INT_WDT)");
+static_assert(static_cast<int>(ESP_RST_TASK_WDT) == RESET_CAUSE_TASK_WDT, "esp_reset_reason mudou (TASK_WDT)");
+static_assert(static_cast<int>(ESP_RST_WDT) == RESET_CAUSE_WDT, "esp_reset_reason mudou (WDT)");
+static_assert(static_cast<int>(ESP_RST_DEEPSLEEP) == RESET_CAUSE_DEEPSLEEP, "esp_reset_reason mudou (DEEPSLEEP)");
+static_assert(static_cast<int>(ESP_RST_BROWNOUT) == RESET_CAUSE_BROWNOUT, "esp_reset_reason mudou (BROWNOUT)");
+static_assert(static_cast<int>(ESP_RST_SDIO) == RESET_CAUSE_SDIO, "esp_reset_reason mudou (SDIO)");
 
 // Etapa 8: Wi-Fi nao bloqueante sobre o relogio (Etapa 7) e a persistencia (Etapa 6).
 //
@@ -39,6 +59,7 @@ TimeSource timeSource;
 StateStore stateStore;
 TbQueue tbQueue;
 WiFiManager wifi;
+Telemetry telemetry;
 
 PersistedState persisted{};
 
@@ -47,6 +68,16 @@ uint32_t lastDiag = 0;
 bool fsMounted = false;
 // Last observed Wi-Fi state, only to log the connect/disconnect EDGE once (no polling spam).
 bool wifiWasConnected = false;
+
+// Etapa 9 - ThingsBoard, motivo do boot e a janela de graca da rede.
+uint8_t bootReasonCode = REBOOT_REASON_NONE;
+uint32_t lastAlive = 0;
+uint32_t lastSavedHead = 0;
+uint32_t redeFailGraceMillis = 0;
+PowerState redeFailState{};
+// Diagnostic evidence for the "network never stops the acquisition" acceptance: the largest interval
+// ever observed between two samples of the 100 ms loop.
+uint32_t maxSampleGap = 0;
 // True when state.bin was loaded, i.e. the persisted stamps belong to a PREVIOUS session and must
 // be demoted before anything can try to resolve them.
 bool haveState = false;
@@ -390,47 +421,386 @@ void onTimeSynced(const char *source) {
    printHistory("pos-sincronizacao");
 }
 
-// Etapa 6 equivalent of the original boot rule: a state image that is absent, unreadable or not
-// yet reliable is replaced by the measured baseline. The ThingsBoard boot snapshot itself is a
-// telemetry concern and arrives with that stage.
-void adoptBaseline(const PowerState &actual, const Timestamp &ts) {
-   persisted.power = actual;
-   persisted.alive.timestamp = ts;
-   persisted.alive.redeDisponivel = actual.redeDisponivel;
-   persisted.validReliable = true;
-   saveState();
-}
-
-void persistTransition(const PowerState &state) {
-   const Timestamp ts = timeSource.now();
-
+// Appends one record to the ThingsBoard history (pending.bin). The record is always written BEFORE
+// any network use, so a reboot in between still replays it.
+void enqueue(const PowerState &power, const Timestamp &ts, uint8_t rebootReason = REBOOT_REASON_NONE) {
    PendingRecord record;
    record.timestamp = ts;
-   record.power = state;
-   record.rebootReason = REBOOT_REASON_NONE;
+   record.power = power;
+   record.rebootReason = rebootReason;
 
    if (record.timestamp.kind == TsKind::Epoch) {
-      Serial.printf("[%lu] evento ts=epoch %u.%03u\n", static_cast<unsigned long>(millis()), static_cast<unsigned>(record.timestamp.value),
-                    static_cast<unsigned>(record.timestamp.subsecond));
+      Serial.printf("[%lu] evento ts=epoch %u.%03u reboot=%u\n", static_cast<unsigned long>(millis()), static_cast<unsigned>(record.timestamp.value),
+                    static_cast<unsigned>(record.timestamp.subsecond), static_cast<unsigned>(rebootReason));
    } else {
-      Serial.printf("[%lu] evento ts=session(millis) %u\n", static_cast<unsigned long>(millis()), static_cast<unsigned>(record.timestamp.value));
+      Serial.printf("[%lu] evento ts=%s value=%u reboot=%u\n", static_cast<unsigned long>(millis()), tsKindText(record.timestamp.kind),
+                    static_cast<unsigned>(record.timestamp.value), static_cast<unsigned>(rebootReason));
    }
 
    if (!tbQueue.append(record)) {
       persisted.tbGapCount++;
       Serial.println("AVISO: pending.bin sem espaco; evento nao registrado (diagnostico).");
    }
+}
 
-   persisted.power = state;
-   persisted.alive.timestamp = ts;
-   persisted.alive.redeDisponivel = state.redeDisponivel;
-   persisted.validReliable = true;
+// Has the redeDisponivel failure grace window elapsed?
+//
+// Preferred reference: the wall clock. When the fall instant was captured as a real Epoch (NTP was
+// available) and NTP is back, the elapsed time is measured from the ORIGINAL fall, so a reboot does
+// not restart the window: a 15 s grace with the fall at 14:00:00 and a reboot at 14:00:05 still
+// confirms at ~14:00:15.
+//
+// Conservative fallback: when there is no usable wall clock (never synced, a lost session, or a
+// clock behind the fall) the elapsed time is measured from this session's re-armed monotonic timer.
+// That can only confirm LATER than the true deadline, never earlier.
+bool redeFailGraceElapsed() {
+   if (persisted.redeFailStarted.kind == TsKind::Epoch && timeSource.synced()) {
+      // Millisecond comparison: the fall instant carries a fraction now, and using whole seconds
+      // could confirm the FALTA up to ~1 s before the window really elapsed.
+      const unsigned long long startMs = timestampEpochMilliseconds(persisted.redeFailStarted);
+      const unsigned long long nowMs = timestampEpochMilliseconds(timeSource.now());
 
-   // state.bin is written after the history record: both are flash writes that happen before any
-   // network use, and a reboot in between still replays the event from pending.bin.
+      if (nowMs >= startMs) {
+         return (nowMs - startMs) >= static_cast<unsigned long long>(REDE_FAIL_GRACE_MS);
+      }
+   }
+
+   return static_cast<uint32_t>(millis() - redeFailGraceMillis) >= REDE_FAIL_GRACE_MS;
+}
+
+// Confirms a pending FALTA once the grace window has elapsed. The history event keeps the ORIGINAL
+// fall instant. The Telegram notification of the same event arrives with Etapa 11.
+void serviceRedeFailGrace() {
+   if (!persisted.redeFailGraceActive || persisted.power.redeDisponivel) {
+      return;
+   }
+
+   if (!redeFailGraceElapsed()) {
+      return;
+   }
+
+   persisted.redeFailGraceActive = false;
+
+   Serial.printf("[%lu] REDE: FALTA confirmada (graca vencida) ts kind=%s value=%u\n", static_cast<unsigned long>(millis()),
+                 tsKindText(persisted.redeFailStarted.kind), static_cast<unsigned>(persisted.redeFailStarted.value));
+
+   // redeFailState is the snapshot of the fall instant, taken before the ATS transferred the load;
+   // redeFailStarted is that same instant. The two always describe the same moment.
+   enqueue(redeFailState, persisted.redeFailStarted);
+   saveState();
+}
+
+// Handles one CONFIRMED composite change (all four channels settled). The ThingsBoard history record
+// is written here; the Telegram visual line/notification of the same instant arrives with Etapa 11.
+void handleTransition(const PowerState &current, const Timestamp &ts) {
+   const bool redeChanged = current.redeDisponivel != persisted.power.redeDisponivel;
+
+   // Diagnostic only: the firmware never rewrites, drops or postpones a contradictory state. A
+   // combination that survived the debounce of all four channels is a real measurement (auxiliary
+   // contact skew, contactor or wiring fault); the Serial line is what tells it apart from history.
+   if (powerStateContradictory(current)) {
+      Serial.printf("[%lu] AVISO: estado eletrico contraditorio rede=%d alim_rede=%d offgrid=%d gerador=%d\n", static_cast<unsigned long>(millis()),
+                    current.redeDisponivel ? 1 : 0, current.alimentacaoRede ? 1 : 0, current.alimentacaoOffgrid ? 1 : 0,
+                    current.alimentacaoGerador ? 1 : 0);
+   }
+
+   // A redeDisponivel 1 -> 0 is not a FALTA yet: it opens a grace window. Until it elapses there is no
+   // ThingsBoard event and no Telegram notification.
+   if (redeChanged && !current.redeDisponivel) {
+      if (!persisted.redeFailGraceActive) {
+         persisted.redeFailGraceActive = true;
+         persisted.redeFailStarted = ts;
+         redeFailGraceMillis = millis();
+         redeFailState = current; // state of the fall instant (the FALTA is back-dated to it)
+
+         Serial.printf("[%lu] REDE: queda detectada (graca %lums) ts kind=%s value=%u\n", static_cast<unsigned long>(millis()),
+                       static_cast<unsigned long>(REDE_FAIL_GRACE_MS), tsKindText(ts.kind), static_cast<unsigned>(ts.value));
+      }
+
+      persisted.power = current;
+      saveState();
+      return;
+   }
+
+   // The mains came back inside the grace window: the fall was transient.
+   if (redeChanged && current.redeDisponivel && persisted.redeFailGraceActive) {
+      persisted.redeFailGraceActive = false;
+      redeFailState = {};
+
+      Serial.printf("[%lu] REDE: queda transitoria descartada (graca cancelada)\n", static_cast<unsigned long>(millis()));
+
+      persisted.power = current;
+      saveState();
+      return;
+   }
+
+   enqueue(current, ts);
+   persisted.power = current;
    saveState();
    printStorage("pos-transicao");
 }
+
+// Local "alive" marker: while the mains is present, refresh the instant of the last confirmed live
+// reading every ALIVE_INTERVAL_MS. Persisted so the heartbeat/notice can report it after a reboot.
+void updateAlive(uint32_t now) {
+   if (!persisted.power.redeDisponivel) {
+      return;
+   }
+
+   if ((now - lastAlive) < ALIVE_INTERVAL_MS) {
+      return;
+   }
+
+   lastAlive = now;
+   persisted.alive.timestamp = timeSource.now();
+   persisted.alive.redeDisponivel = true;
+   saveState();
+}
+// Empties the history and immediately recreates the queue WITH its header.
+//
+// Why this is not a bare tbQueue.reset(): leaving pending.bin absent makes every later count()/
+// readAt() probe fail the open and the ESP32 VFS prints "[E][vfs_api.cpp] open(): ... does not exist,
+// no permits for creation" for EACH probe (that log line cannot be muted). With the file recreated
+// empty-with-header, count() is 0 and no probe ever misses (same decision as the boot path).
+void resetQueueKeepingHeader() {
+   tbQueue.reset();
+
+   if (!tbQueue.begin()) {
+      Serial.println("AVISO: pending.bin nao pode ser recriado; historico indisponivel.");
+   }
+
+   persisted.tbLogHead = 0;
+   lastSavedHead = 0;
+}
+
+// Publishes ONE history record per call, strictly in order, from tbLogHead. Returns after a single
+// attempt so the GPIO acquisition is never held: the caller runs this every loop and the queue drains
+// across iterations. A record whose absolute time is unknown (SessionMillis) is NOT published yet -
+// it waits for the NTP conversion (onTimeSynced) instead of being sent with a fabricated epoch.
+void publishPendingTb() {
+   if (!telemetry.connected()) {
+      return;
+   }
+
+   const uint32_t count = tbQueue.count();
+
+   if (persisted.tbLogHead >= count) {
+      if (count > 0) {
+         // Fully drained: the file is only truncated here, never while records are pending, and it is
+         // recreated empty-with-header so the probes never miss.
+         resetQueueKeepingHeader();
+         saveState();
+      }
+      return;
+   }
+
+   PendingRecord record;
+
+   if (!tbQueue.readAt(persisted.tbLogHead, record)) {
+      return;
+   }
+
+   if (record.timestamp.kind == TsKind::SessionMillis) {
+      return;
+   }
+
+   const uint32_t tbStart = millis();
+
+   const bool published = telemetry.publishEvent(record);
+
+   // Network call duration is an explicit acceptance item: a publication that blocks would endanger
+   // the 100 ms acquisition, so it is always measured and printed.
+   Serial.printf("[%lu] TB: publishPending fim head=%u ok=%d duracao=%lums\n", static_cast<unsigned long>(millis()),
+                 static_cast<unsigned>(persisted.tbLogHead), published ? 1 : 0, static_cast<unsigned long>(millis() - tbStart));
+
+   if (!published) {
+      Serial.printf("[%lu] TB: falha de publicacao\n", static_cast<unsigned long>(millis()));
+      return;
+   }
+
+   persisted.tbLogHead++;
+
+   // At-least-once: the head is persisted when the queue drains or every TB_HEAD_SAVE_EVERY events.
+   if (persisted.tbLogHead >= tbQueue.count() || (persisted.tbLogHead - lastSavedHead) >= TB_HEAD_SAVE_EVERY) {
+      lastSavedHead = persisted.tbLogHead;
+      saveState();
+   }
+}
+
+// Compact code of THIS boot's reason, stored in the mandatory boot snapshot. The persisted OTA marker
+// wins (an update reboots like a /reboot); everything else comes from esp_reset_reason() through the
+// pure classifier in include/boot_reason.h.
+uint8_t currentBootReasonCode() {
+   return classifyResetCause(static_cast<uint8_t>(esp_reset_reason()), persisted.pendingBootReason == BOOT_REASON_OTA);
+}
+
+
+// Boot rule of the original, reduced to what Etapa 9 owns (ThingsBoard history). The Telegram parts of
+// the same routine - boot notice, return reconstruction, visual line - arrive with Etapa 11 and are
+// marked below.
+void reconcileBoot() {
+   const PowerState actual = inputs.state();
+
+   if (!persisted.validReliable) {
+      // Image absent/unreadable or not yet reliable: the measured baseline becomes the state and the
+      // mandatory boot snapshot is recorded with this boot's reason.
+      persisted.power = actual;
+      persisted.alive.timestamp = timeSource.now();
+      persisted.alive.redeDisponivel = actual.redeDisponivel;
+      persisted.tgNotifiedRede = actual.redeDisponivel;
+      persisted.tgPending = false;
+      persisted.tgForceNotify = false;
+      persisted.tgPhase = TG_PHASE_NONE;
+      persisted.redeFailGraceActive = false;
+      persisted.validReliable = true;
+
+      enqueue(actual, timeSource.now(), bootReasonCode);
+      saveState();
+      return;
+   }
+
+   const bool before = persisted.power.redeDisponivel;
+   const bool after = actual.redeDisponivel;
+
+   // A grace window still pending at reboot survives: it is never turned into a FALTA by the reboot.
+   if (persisted.redeFailGraceActive) {
+      persisted.power = actual;
+
+      if (after) {
+         persisted.redeFailGraceActive = false;
+         redeFailState = {};
+         persisted.alive.timestamp = timeSource.now();
+         persisted.alive.redeDisponivel = true;
+
+         Serial.printf("[%lu] REDE: graca descartada apos reboot (rede voltou)\n", static_cast<unsigned long>(millis()));
+      } else {
+         redeFailState = actual;
+         redeFailGraceMillis = millis();
+
+         Serial.printf("[%lu] REDE: graca retomada apos reboot\n", static_cast<unsigned long>(millis()));
+      }
+
+      enqueue(actual, timeSource.now(), bootReasonCode);
+      saveState();
+      return;
+   }
+
+   // A fall observed only after the reboot must pass the grace window too.
+   if (before && !after) {
+      persisted.redeFailGraceActive = true;
+      persisted.redeFailStarted = persisted.alive.timestamp; // best estimate of the fall instant
+      redeFailGraceMillis = millis();
+      redeFailState = actual;
+      persisted.power = actual;
+
+      Serial.printf("[%lu] REDE: queda detectada no boot (graca %lums)\n", static_cast<unsigned long>(millis()),
+                    static_cast<unsigned long>(REDE_FAIL_GRACE_MS));
+
+      enqueue(actual, timeSource.now(), bootReasonCode);
+      saveState();
+      return;
+   }
+
+   Timestamp reconstructed{};
+   bool hasReconstruction = false;
+
+   if (!before && after) {
+      // CASE C: the mains came back while the device was off. The return instant is unknown, so it is
+      // reconciled at THIS boot's instant (never back-dated into a fabricated past).
+      reconstructed = timeSource.now();
+      hasReconstruction = true;
+   }
+
+   persisted.power = actual;
+
+   if (hasReconstruction) {
+      enqueue(actual, reconstructed);
+      // Etapa 11: notifier.onBootReturnReconstruction(reconstructed).
+   }
+
+   if (actual.redeDisponivel) {
+      persisted.alive.timestamp = timeSource.now();
+      persisted.alive.redeDisponivel = true;
+   }
+
+   enqueue(actual, timeSource.now(), bootReasonCode); // mandatory boot snapshot
+   saveState();
+}
+
+uint8_t readEnvTag() {
+   File file = LittleFS.open(ENV_TAG_FILE, "r");
+
+   if (!file) {
+      return ENV_TAG_NONE;
+   }
+
+   uint8_t tag = ENV_TAG_NONE;
+   const size_t readBytes = file.read(&tag, 1);
+   file.close();
+
+   return (readBytes == 1) ? tag : ENV_TAG_NONE;
+}
+
+void writeEnvTag(uint8_t tag) {
+   File file = LittleFS.open(ENV_TAG_FILE, "w");
+
+   if (!file) {
+      return;
+   }
+
+   file.write(&tag, 1);
+   file.flush();
+   file.close();
+}
+
+// Clears everything that belongs to the OTHER environment: the ThingsBoard history and every persisted
+// Telegram id/offset/queue. Called only when the environment tag changes.
+void resetCrossEnvironmentStore() {
+   const uint32_t pending = tbQueue.count() - persisted.tbLogHead;
+
+   resetQueueKeepingHeader();
+   persisted.tbGapCount = 0;
+
+   persisted.tgUpdateOffset = 0;
+   persisted.tgPending = false;
+   persisted.tgNotifiedRede = false;
+   persisted.tgForceNotify = false;
+   persisted.tgPhase = TG_PHASE_NONE;
+   persisted.lastVisualMessageId = 0;
+   persisted.visualDeletePendingId = 0;
+   persisted.lastBootMessageId = 0;
+   persisted.bootDeletePendingId = 0;
+   persisted.lastFallStickerId = 0;
+   persisted.lastReturnStickerId = 0;
+   persisted.visualQueue = VisualQueue{};
+   persisted.fallMaint = StickerEvent{};
+   persisted.returnMaint = StickerEvent{};
+   persisted.editQueue = StickerEditQueue{};
+
+   saveState();
+
+   Serial.printf("[%lu] ENV: ambiente mudou; %lu registro(s) TB pendentes e os ids Telegram do ambiente anterior foram "
+                 "descartados (log explicito, nao silencioso).\n",
+                 static_cast<unsigned long>(millis()), static_cast<unsigned long>(pending));
+}
+
+// Fences the stores against the active environment. A store with no tag yet (first boot after this
+// feature, or a fresh device) is adopted WITHOUT a reset, so the upgrade never discards existing data;
+// the tag is then written for the next boot.
+void applyEnvironmentTag() {
+   const uint8_t stored = readEnvTag();
+
+   if (envTagConflicts(stored, ACTIVE_ENV_TAG)) {
+      resetCrossEnvironmentStore();
+   } else if (stored == ENV_TAG_NONE) {
+      Serial.printf("[%lu] ENV: tag de ambiente ausente (migracao); adotando tag=%u sem descartar dados.\n",
+                    static_cast<unsigned long>(millis()), static_cast<unsigned>(ACTIVE_ENV_TAG));
+   }
+
+   writeEnvTag(ACTIVE_ENV_TAG);
+}
+
+
 } // namespace
 
 void setup() {
@@ -464,26 +834,35 @@ void setup() {
    }
 
    // A reboot restarts millis(), so every persisted stamp of the loaded image belongs to a previous
-   // session and is demoted BEFORE anything can try to resolve it. This must run before
-   // adoptBaseline(), which writes a fresh stamp of THIS session and must stay SessionMillis.
+   // session and is demoted BEFORE anything can try to resolve it. This must run before reconcileBoot(),
+   // which writes a fresh stamp of THIS session and must stay SessionMillis.
    const bool demoted = haveState && demotePersistedSessionTimestamps(persisted);
 
    if (demoted) {
       Serial.println("STATE: timestamps persistidos rebaixados para LostSession.");
    }
 
+   // Environment fence: AFTER the state is loaded and BEFORE any service starts, so a store written
+   // under the other environment is never consumed here (env_tag.h / ENV_TAG_FILE).
+   if (fsMounted) {
+      applyEnvironmentTag();
+   }
+
+   // Captured once, before anything can clear the OTA marker: the mandatory boot snapshot publishes it
+   // as the numeric reboot_reason.
+   bootReasonCode = currentBootReasonCode();
+
    // Connectivity starts only after the state image is loaded (a future OTA boot depends on that
    // order) and before the acquisition: from here on update() is called on every loop.
    wifi.begin();
+   telemetry.begin();
 
    inputs.begin();
 
    const PowerState &initial = inputs.state();
    printPower("Entradas iniciais", initial);
 
-   if (!persisted.validReliable) {
-      adoptBaseline(initial, timeSource.now());
-   } else {
+   if (persisted.validReliable) {
       printPower("Estado persistido", persisted.power);
 
       const uint32_t queued = tbQueue.count();
@@ -494,13 +873,18 @@ void setup() {
          persisted.tbLogHead = queued;
       }
 
-      Serial.printf("STATE: head=%u gaps=%u\n", static_cast<unsigned>(persisted.tbLogHead), static_cast<unsigned>(persisted.tbGapCount));
-
       if (demoted) {
          // Persist the demotion once, so a second reboot does not re-read a resolvable SessionMillis.
          saveState();
       }
    }
+
+   // Boot rule: the measured baseline (or the reconciliation of what happened while the device was
+   // off) plus the mandatory boot snapshot carrying this boot's reason.
+   reconcileBoot();
+
+   Serial.printf("STATE: head=%u gaps=%u | boot_reason=%u (%s)\n", static_cast<unsigned>(persisted.tbLogHead),
+                 static_cast<unsigned>(persisted.tbGapCount), static_cast<unsigned>(bootReasonCode), rebootReasonDescription(bootReasonCode));
 
    printClock("boot");
    printWifi("boot");
@@ -549,21 +933,53 @@ void loop() {
    }
 
    if (static_cast<uint32_t>(now - lastSample) >= INPUT_SAMPLE_MS) {
+      // Sample FIRST and measure the interval: the sampling sits before every network call in the
+      // loop, so this gap is the objective measure of "the acquisition was never held".
+      const uint32_t sampleGap = static_cast<uint32_t>(now - lastSample);
       lastSample = now;
+
+      if (sampleGap > maxSampleGap) {
+         maxSampleGap = sampleGap;
+      }
+
+      if (sampleGap > (INPUT_SAMPLE_MS + 250UL)) {
+         Serial.printf("[%lu] AVISO: amostragem atrasada %lums (bloqueio de rede?)\n", static_cast<unsigned long>(millis()),
+                       static_cast<unsigned long>(sampleGap));
+      }
+
       inputs.update(now);
 
       // Never publish/log a mixed composite while any channel is in debounce.
       if (inputs.changed() && inputs.settled()) {
          const PowerState &state = inputs.state();
          printPower("Transicao confirmada", state);
-         persistTransition(state);
+         // The unchanged-since-boot case still has to be recorded: handleTransition decides.
+         if (!samePowerState(state, persisted.power)) {
+            handleTransition(state, timeSource.now());
+         }
          inputs.clearChanged();
       }
    }
+
+   // Confirms a rede failure whose grace window has elapsed. Pure state + millis() logic: the rest of
+   // the firmware keeps running during the window.
+   serviceRedeFailGrace();
+
+   // Etapa 9: ThingsBoard. update() only reconnects/loops the MQTT client (never blocks on a publish),
+   // publishPendingTb() sends ONE record per iteration so the acquisition is never held, and the
+   // heartbeat is self-throttled to TB_HEARTBEAT_MS.
+   telemetry.update(now);
+   publishPendingTb();
+
+   const uint32_t aliveEpoch = timeSource.synced() ? timeSource.now().value : 0;
+   telemetry.publishHeartbeat(now, aliveEpoch);
+   updateAlive(now);
 
    if (static_cast<uint32_t>(now - lastDiag) >= STORAGE_DIAG_MS) {
       lastDiag = now;
       printWifi("diagnostico");
       printStorage("diagnostico");
+      Serial.printf("[%lu] LOOP: maior intervalo entre amostras = %lums (nominal %ums)\n", static_cast<unsigned long>(millis()),
+                    static_cast<unsigned long>(maxSampleGap), static_cast<unsigned>(INPUT_SAMPLE_MS));
    }
 }
