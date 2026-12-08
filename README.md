@@ -271,6 +271,25 @@ Estado: rede=0 alim=0 offgrid=0 gerador=0
   vez por boot; é o único caminho que aceita `http://`. Serve para ensaiar a troca de imagem; em campo
   fica vazio.
 
+### Como publicar uma atualização
+
+1. Suba `FIRMWARE_VERSION` em `include/config.h` (ex.: `"1.7.3"`) e rode `pio run`.
+2. Copie o binário para `dist\MoniDG.bin` (a pasta `dist/` não vai para o git: `*.bin` está no `.gitignore`).
+   O binário fica em `%PLATFORMIO_WORKSPACE%\build\esp32dev\firmware.bin` — no ambiente atual,
+   `D:\PlatformIO\workspace\build\esp32dev\firmware.bin`.
+3. Grave essa imagem **por USB** ao menos uma vez e confirme o banner (versão, `SLOT`, `MD5`) antes de
+   publicar: o OTA instala exatamente o que estiver no asset.
+4. No GitHub: **Releases → Draft a new release**, tag no formato `X.Y.Z` (aceita `v` na frente), anexe o
+   arquivo com o nome **exato `MoniDG.bin`** (`OTA_ASSET_NAME`) e publique. Rascunho ou *pré-lançamento*
+   são ignorados pelo firmware.
+5. No aparelho: `/ota` → consulta `api.github.com`, compara semver, baixa o asset e instala no boot
+   seguinte. A tag e o `FIRMWARE_VERSION` devem coincidir; se a versão instalada for igual ou maior, a
+   resposta é `MoniDG já está atualizado` e **nada** é gravado.
+
+> Atenção: o bug do cabeçalho `Accept` (corrigido na `1.7.2`) existia nas imagens até a `1.7.1`. Um
+> aparelho rodando uma dessas imagens consegue *consultar* versão, mas **não consegue baixar** o asset —
+> ele precisa de **uma gravação por USB** para cruzar para uma versão corrigida.
+
 ## Particoes
 
 `partitions.csv` (4 MiB, aprovada em `docs/HARDWARE_OTA_DECISIONS.md`): NVS 20 KiB, otadata 8 KiB,
