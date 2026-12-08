@@ -276,7 +276,7 @@ STATE: sem state.bin valido; usando defaults.
 [ 20780] ESTADO: alive.timestamp kind=Epoch value=1765199980.521 | tg.timestamp kind=Epoch value=1765199979.347
 ```
 
-Boot final (build com `BENCH_EPOCH_SEED_S=0`, MD5 `79194d5499a4eb2614ded72afc981ad4`), logo apos uma
+Boot final (build com `BENCH_EPOCH_SEED_S=0`), logo apos uma
 transicao confirmada na sessao anterior:
 
 ```text

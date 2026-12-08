@@ -82,12 +82,12 @@ um log de bancada possa ser ligado ao binario exato que o produziu (o MD5 muda c
 ```text
 ==================================================================
  MoniDG_ESP32 - Etapa 7 - relogio e timestamps (TsKind)
- fw=1.6.1 dev=DG-01 plataforma=ESP32 build=Dec  8 2026 10:48:35
+ fw=1.6.1 dev=DG-01 plataforma=ESP32 build=Dec  8 2026 10:52:06
 ==================================================================
 CHIP  : ESP32-D0WDQ6 rev 1 | 2 nucleos @ 240 MHz
 FLASH : 8192 KiB | sketch 441888 B
 SLOT  : app0 @0x010000 (1536 KiB, subtipo 0x10) | livre no slot 1130976 B
-MD5   : 79194d5499a4eb2614ded72afc981ad4
+MD5   : 57960f0726f57c202d1521a13ab07094
 CORE  : Arduino 2.0.17 | ESP-IDF v4.4.7-dirty
 MAC   : 24:62:AB:F0:71:B4
 BOOT  : POWERON (1)
