@@ -312,4 +312,10 @@ nenhuma delas altera as regras funcionais invariaveis deste projeto.
 - **Estado**: atualizacao real 1.6.1 -> 1.7.0 verificada em placa (app0 -> app1, `boot_reason=9`), e dois
   caminhos de falha exercitados sem trocar a imagem. Pendente: exercitar a consulta real ao GitHub, que
   exige um release publicado (o repositorio ainda nao tem).
+- **Credencial do GitHub renomeada** de `TELEGRAM_REPO_TOKEN` para `GITHUB_OTA_TOKEN`: mesmo valor e mesmo
+  significado, mas o nome antigo (herdado do `Monitora_DG`) sugeria credencial de Telegram. O simbolo e' um
+  Personal Access Token da CONTA do GitHub e e' **opcional** em repositorio publico (vazio/placeholder ->
+  consulta anonima, 60 req/h). Renomeado tambem no `Monitora_DG`; o `MoniRes_ESP32` nao tem esse simbolo
+  (o `github_ota.h` de la usa a API publica, sem `Authorization`).
+
 

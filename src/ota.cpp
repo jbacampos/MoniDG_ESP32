@@ -24,8 +24,11 @@ bool isPlainHttp(const char *url) {
    return url != nullptr && strncmp(url, "http://", 7) == 0;
 }
 
+// The token is the GITHUB personal access token (GITHUB_OTA_TOKEN), NOT a Telegram credential: the
+// symbol lives in secrets.h next to the Telegram values only by historical accident. It is optional
+// for a public repository: without it the API call is anonymous (60 requests/hour).
 bool tokenUsable() {
-   return TELEGRAM_REPO_TOKEN[0] != '\0' && !hasPlaceholderPrefix(TELEGRAM_REPO_TOKEN);
+   return GITHUB_OTA_TOKEN[0] != '\0' && !hasPlaceholderPrefix(GITHUB_OTA_TOKEN);
 }
 
 // Reads a bounded body from an open HTTPClient connection (never unbounded: an unexpected huge reply
@@ -108,7 +111,7 @@ Ota::VersionStatus Ota::checkVersion(String &remoteVersion, String &assetUrl) {
    http.addHeader("Accept", "application/vnd.github+json");
 
    if (tokenUsable()) {
-      http.addHeader("Authorization", String("Bearer ") + TELEGRAM_REPO_TOKEN);
+      http.addHeader("Authorization", String("Bearer ") + GITHUB_OTA_TOKEN);
    }
 
    const uint32_t start = millis();
@@ -225,7 +228,7 @@ bool Ota::run(const char *url) {
 
    // O endpoint estavel do asset exige o token; o CDN (apos o redirecionamento) nao deve recebe-lo.
    if (!plain && tokenUsable()) {
-      http.addHeader("Authorization", String("Bearer ") + TELEGRAM_REPO_TOKEN);
+      http.addHeader("Authorization", String("Bearer ") + GITHUB_OTA_TOKEN);
    }
 
    const int status = http.GET();

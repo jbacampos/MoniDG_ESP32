@@ -71,7 +71,10 @@ Copy-Item include\secrets.h.example include\secrets.h   # depois preencha os val
   placeholder, o firmware **nao tenta conectar** e o Serial avisa (`credencial=PENDENTE` no banner).
 - A escolha teste/producao e uma unica chave em `include/config.h`: `TEST_MODE` (true = teste).
   `include/credentials.h` deriva todos os `ACTIVE_*` a partir dela; nenhum modulo escolhe ambiente.
-- `TELEGRAM_REPO_TOKEN` (token do GitHub para o `/ota`) e independente de `TEST_MODE`.
+- `GITHUB_OTA_TOKEN` é o **token do GitHub** (Personal Access Token da conta que publica as releases) para
+  o `/ota`; **não** é token do Telegram, apesar do nome antigo `TELEGRAM_REPO_TOKEN` herdado do
+  `Monitora_DG`. É independente de `TEST_MODE` e **opcional** em repositório público: vazio/placeholder
+  deixa a consulta anônima (60 req/h) e o `/ota` continua funcionando.
 - Nunca versione `include/secrets.h` (ja esta no `.gitignore`).
 
 ## Build e gravacao

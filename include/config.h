@@ -40,7 +40,7 @@ constexpr uint32_t WIFI_RETRY_MS = 10000;
 // identidade da origem, para que o log de bancada seja comparavel ao do ESP8266.
 // -----------------------------------------------------------------------------
 
-constexpr char FIRMWARE_VERSION[] = "1.7.0";
+constexpr char FIRMWARE_VERSION[] = "1.7.1";
 constexpr char DEVICE_ID[] = "DG-01";
 constexpr char FIRMWARE_STAGE[] = "Etapa 12 - OTA (github) e aviso de boot";
 
@@ -54,8 +54,8 @@ constexpr char FIRMWARE_STAGE[] = "Etapa 12 - OTA (github) e aviso de boot";
 //
 // Os modulos de comunicacao nunca escolhem ambiente por conta propria: eles consomem as constantes
 // ACTIVE_* de include/credentials.h, derivadas desta flag. Nada precisa ser comentado/descomentado
-// em outro lugar. O token do GitHub usado pelo /ota (TELEGRAM_REPO_TOKEN) e INDEPENDENTE desta
-// chave. Herdado do Monitora_DG sem mudanca de significado.
+// em outro lugar. O token do GitHub usado pelo /ota (GITHUB_OTA_TOKEN, em include/secrets.h) e
+// INDEPENDENTE desta chave: ele nao e' credencial de Telegram nem de ThingsBoard.
 // -----------------------------------------------------------------------------
 
 constexpr bool TEST_MODE = true; // true = teste, false = producao
