@@ -24,10 +24,29 @@ O projeto original permanece como referencia e nao deve ser editado por esta mig
   vez. `millis()` nunca vira epoch e um epoch nunca e inventado. **Validado em placa em 2026-12-08**
   (rebaixamento, sincronizacao e ordem, inclusive a conversao dos registros pre-sync exata ao
   milissegundo - ver `docs/TRACEABILITY.md`); NTP real depende do Wi-Fi da Etapa 8.
-- Firmware funcional ainda nao portado: nao ha Wi-Fi, MQTT, Telegram nem OTA.
-  `src/main.cpp` e, nesta etapa, um alvo de bancada que persiste cada transicao confirmada e mostra a
-  classificacao (`TsKind`) e a ordem dos instantes que serao publicados.
-- Nenhuma credencial real deve ser copiada para este projeto ou versionada.
+- Etapa 8: Wi-Fi nao bloqueante (`WiFiManager` + `credentials.h`), com `TEST_MODE` como unica chave de
+  ambiente. **Validado em placa em 2026-12-08**: conexao real, NTP real, rede indisponivel e reconexao,
+  com transicoes persistidas mesmo com a rede fora (ver `docs/TRACEABILITY.md`). Wi-Fi levou o firmware a
+  51,6% do slot de 1,5 MiB.
+- Firmware funcional ainda nao portado: nao ha MQTT, Telegram nem OTA.
+  `src/main.cpp` e, nesta etapa, um alvo de bancada que persiste cada transicao confirmada, mostra a
+  classificacao (`TsKind`) e a ordem dos instantes que serao publicados, e o estado da rede.
+- Nenhuma credencial real deve ser copiada para este projeto ou versionada - ver "Credenciais".
+
+## Credenciais (obrigatorio antes de compilar)
+
+O repositorio **nao compila** sem `include/secrets.h`, que e ignorado pelo Git:
+
+```powershell
+Copy-Item include\secrets.h.example include\secrets.h   # depois preencha os valores reais
+```
+
+- Os valores usam placeholders `COLOQUE_...` no modelo. Enquanto algum valor do ambiente ativo for um
+  placeholder, o firmware **nao tenta conectar** e o Serial avisa (`credencial=PENDENTE` no banner).
+- A escolha teste/producao e uma unica chave em `include/config.h`: `TEST_MODE` (true = teste).
+  `include/credentials.h` deriva todos os `ACTIVE_*` a partir dela; nenhum modulo escolhe ambiente.
+- `TELEGRAM_REPO_TOKEN` (token do GitHub para o `/ota`) e independente de `TEST_MODE`.
+- Nunca versione `include/secrets.h` (ja esta no `.gitignore`).
 
 ## Build e gravacao
 
@@ -81,32 +100,35 @@ um log de bancada possa ser ligado ao binario exato que o produziu (o MD5 muda c
 
 ```text
 ==================================================================
- MoniDG_ESP32 - Etapa 7 - relogio e timestamps (TsKind)
- fw=1.6.1 dev=DG-01 plataforma=ESP32 build=Dec  8 2026 10:52:06
+ MoniDG_ESP32 - Etapa 8 - Wi-Fi nao bloqueante
+ fw=1.6.1 dev=DG-01 plataforma=ESP32 build=Dec  8 2026 12:20:36
 ==================================================================
 CHIP  : ESP32-D0WDQ6 rev 1 | 2 nucleos @ 240 MHz
-FLASH : 8192 KiB | sketch 441888 B
-SLOT  : app0 @0x010000 (1536 KiB, subtipo 0x10) | livre no slot 1130976 B
-MD5   : 57960f0726f57c202d1521a13ab07094
+FLASH : 8192 KiB | sketch 818272 B
+SLOT  : app0 @0x010000 (1536 KiB, subtipo 0x10) | livre no slot 1127872 B
+MD5   : e03a731c3a787762398f54c4d10c63ad
 CORE  : Arduino 2.0.17 | ESP-IDF v4.4.7-dirty
 MAC   : 24:62:AB:F0:71:B4
 BOOT  : POWERON (1)
-HEAP  : livre 336536 B | min 326816 B | total 361672 B
+HEAP  : livre 299412 B | min 289848 B | total 325044 B
 GPIO  : redeDisp=25 alimRede=26 offgrid=32 gerador=33 | active-high | inv=0000
 TEMPO : amostra 100 ms | debounce 150 ms | estabilizacao 400..1000 ms
+REDE  : STA | ambiente=TESTE | ssid="DispIoT" | credencial=ok
 ==================================================================
 [   645][E][vfs_api.cpp:182] remove(): /state.tmp does not exists or is directory
 STATE: state.bin carregado.
 [   659][E][vfs_api.cpp:182] remove(): /pending.tmp does not exists or is directory
 HISTORICO: timestamps de sessao anterior marcados como LostSession.
 STATE: timestamps persistidos rebaixados para LostSession.
-[  1103] Entradas iniciais: rede=0 alim_rede=0 offgrid=0 gerador=0
-[  1103] Estado persistido: rede=0 alim_rede=0 offgrid=0 gerador=0
+REDE: conectando a "DispIoT" (ambiente TESTE)
+[  1740] Entradas iniciais: rede=1 alim_rede=0 offgrid=0 gerador=1
+[  1740] Estado persistido: rede=1 alim_rede=0 offgrid=0 gerador=1
 STATE: head=0 gaps=0
-[  1177] boot: RELOGIO sem referencia - timestamps em millis desta sessao (TsKind=SessionMillis)
-[  1193] boot: FS total=917504 used=16384 livre=901120 | pending.bin=20 B (1 reg) | head=0 | gaps=0
-[  1235] boot: hist[0] kind=LostSession ts=sem-epoch(millis=5801) rede=0 alimRede=0 offgrid=0 gerador=0 reboot=0 ordem=n/a
-[  1236] boot: hist total=1 | head=0 | impressos=1 | fora-de-ordem=0
+[  1775] boot: RELOGIO sem referencia - timestamps em millis desta sessao (TsKind=SessionMillis)
+[  1775] boot: wifi=CONNECTED ip=192.168.68.68 rssi=-60 dBm | ntp=0 | credencial=ok
+[  1827] boot: FS total=917504 used=16384 livre=901120 | pending.bin=148 B (9 reg) | head=0 | gaps=0
+[  2177] boot: hist[7] kind=Epoch ts=1796748675877 rede=1 alimRede=0 offgrid=0 gerador=0 reboot=0 ordem=ok
+[  2210] boot: hist total=9 | head=0 | impressos=9 | fora-de-ordem=0
 ```
 
 - `RELOGIO sem referencia` = nenhuma referencia de relogio ainda: todo carimbo novo sai como

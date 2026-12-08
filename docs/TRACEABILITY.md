@@ -338,6 +338,70 @@ STATE: timestamps persistidos rebaixados para LostSession.
 - Continuam pendentes da Etapa 6: queda de energia durante `append`/rename, falta de espaco,
   `state.bin` de tamanho desconhecido, migracao de formato e o ensaio real de OTA/rollback.
 
+## Etapa 8 - Wi-Fi nao bloqueante
+
+Escopo do plano: adaptar conexao, eventos e reconexao Wi-Fi ao core ESP32, com tentativas limitadas por
+temporizador, e verificar que perda ou tentativa de rede nao interrompe leitura, debounce, persistencia
+nem registro dos GPIOs.
+
+### Arquivos
+
+| Arquivo | Origem | Situacao |
+|---|---|---|
+| `include/wifi_manager.h` | `Monitora_DG` | adaptado (`1EBFE0AFF783DE661D89D7E4890A9532CD7D7E17C2CBBED70A355B62DFE1BA59` vs `B8EEC9D24E6E8A9212BE11E815CE488959F7433290971E9847B72F0DDEDED035`) |
+| `src/wifi_manager.cpp` | `Monitora_DG` | adaptado (`6812B757B2D4024BE18E74C614000BDE739A76A20A69FAEC0611F2709DF8E9DD` vs `0544B4403FD284998DFE4BAAB91B5FECC263423B7B1B91C35C1AD28272DD75C8`) |
+| `include/credentials.h` | **novo** | selecao central `ACTIVE_*` a partir de `TEST_MODE` + deteccao de credencial pendente |
+| `include/secrets.h.example` | **novo** | modelo versionado; 19 simbolos identicos ao `secrets.h` local (conferido por nome) |
+| `include/config.h` | novo conteudo | `TEST_MODE` e `WIFI_RETRY_MS` |
+| `src/main.cpp` | adaptado | `wifi.begin()`/`wifi.update()`, linha `REDE` no banner, `printWifi()` e log de borda |
+
+### Deltas registrados
+
+1. `#include <ESP8266WiFi.h>` -> `#include <WiFi.h>`.
+2. `WiFi.persistent(false)` **removido**: nao existe no core ESP32 2.0.17 (verificado em `WiFiSTA.h`). No
+   ESP32 nada e gravado em NVS a menos que `WiFi.persistent()` seja habilitado explicitamente, portanto
+   a garantia da origem (nunca persistir credenciais no chip) continua valendo.
+3. `WIFI_SSID`/`WIFI_PASSWORD` (constantes unicas da origem) -> `ACTIVE_WIFI_SSID`/`ACTIVE_WIFI_PASSWORD`
+   de `credentials.h`, derivadas do `TEST_MODE` (decisao herdada, item 2 das decisoes).
+4. Guarda de credencial pendente: com placeholder `COLOQUE_` o firmware **nao** chama `WiFi.begin()` e o
+   Serial avisa em todo boot; a aquisicao continua.
+5. Diagnostico: `statusText()`/`localIp()`/`rssi()` no `WiFiManager` (o header nao inclui `<WiFi.h>`) e a
+   linha `REDE` no banner, que mostra o SSID selecionado e se a credencial esta pendente. A senha nunca e
+   impressa.
+
+### Build
+
+| Item | Valor |
+|---|---|
+| `pio run` | **SUCCESS**, zero warnings |
+| Flash | **811.681 B de 1.572.864 B (51,6% do slot de 1,5 MiB)** |
+| RAM | **46.908 B de 327.680 B (14,3%)** |
+| Salto vs Etapa 7 | +370.156 B de flash e +18.828 B de RAM (pilha Wi-Fi + lwIP) |
+
+O salto importa para a pendencia 3 de `docs/HARDWARE_OTA_DECISIONS.md` (firmware menor que 1,5 MiB): com
+Wi-Fi o build ja ocupa 51,6% do slot, e TLS/MQTT/Telegram ainda nao entraram.
+
+### Evidencia de bancada (2026-12-08, unidade `24:62:AB:F0:71:B4` via COM3)
+
+| Ensaio | Resultado |
+|---|---|
+| Conexao real (`TEST_MODE=true`) | `REDE: conectado - ip=192.168.68.65 rssi=-62 dBm` e NTP real `08/12/2026 12:16 (epoch=1796742981)` |
+| Wi-Fi indisponivel (SSID inexistente) | `wifi=NO_SSID_AVAIL`, nova tentativa a cada 10 s; loop e diagnostico seguiram vivos por 90 s |
+| Transicoes com a rede fora | jumper em GPIO25: `pending.bin` 52 B -> 68 -> 84 -> 100 -> 116 B (3 -> 7 registros) com `ntp=0` |
+| Reconexao apos restaurar o SSID | `REDE: conectado - ip=192.168.68.68 rssi=-77 dBm` e NTP real `12:22 (epoch=1796743337)` |
+| Regra da Etapa 7 em cenario real | os 4 registros escritos sem rede voltaram como `LostSession`, com os millis originais (115504/118709/122776/127029) |
+| Ordem com arquivo misto | `fora-de-ordem=0` em 7 registros (1 `LostSession` antigo + 2 `Epoch` + 4 `LostSession`) |
+
+### Limitacoes registradas
+
+- A queda do AP em pleno funcionamento (retentativa de `update()` depois de `WL_CONNECTION_LOST`) nao foi
+  exercitada: o caminho de retentativa e o MESMO da indisponibilidade testada, mas o evento fisico
+  exigiria desligar o roteador durante o ensaio.
+- O NTP levou de ~30 a ~56 s para sincronizar depois da conexao (primeira consulta SNTP). E normal, mas
+  significa que os primeiros registros de cada sessao tendem a nascer `SessionMillis`.
+- TLS/MQTT (Etapa 9) e Telegram (Etapa 10) ainda nao entraram.
+
+
 Convencao de fim de linha (importante para a verificacao por hash): os arquivos copiados da origem
 mantem **LF**, para que o SHA-256 continue comparavel ao `Monitora_DG`; os arquivos criados nesta
 migracao (`include/config.h`, `src/main.cpp`, `src/input_monitor.*`, docs) usam CRLF. Converter um

@@ -164,3 +164,29 @@ nenhuma delas altera as regras funcionais invariaveis deste projeto.
   `kind`, `ts` publicado e checagem de ordem do arquivo inteiro, e a linha `ESTADO: alive/tg.timestamp`
   emitida na sincronizacao. O envio real (payload MQTT) continua na Etapa 9.
 
+## Etapa 8 — Wi-Fi nao bloqueante
+
+- `TEST_MODE` (`include/config.h`) continua sendo a UNICA chave de ambiente, herdada do `Monitora_DG`
+  sem mudanca de significado. `include/credentials.h` deriva `ACTIVE_WIFI_SSID/PASSWORD`,
+  `ACTIVE_TB_ACCESS_TOKEN`, `ACTIVE_TELEGRAM_*` e `ACTIVE_ENV_TAG` de `selectCredential()`/
+  `envTagForMode()` (`env_tag.h`), e oferece `hasPlaceholderPrefix()`/`*Pending()`.
+- `include/secrets.h` nao e versionado; o modelo `include/secrets.h.example` (versionado) usa
+  placeholders `COLOQUE_`. O repositorio **so compila depois de o `secrets.h` existir** (copie o modelo).
+  Com credencial pendente o firmware nao tenta conectar e o Serial avisa.
+- Porte do `WiFiManager` com UMA adaptacao obrigatoria: `WiFi.persistent(false)` nao existe no core
+  ESP32 2.0.17 (`WiFiSTA.h`); no ESP32 a gravacao em NVS e opt-in, entao a garantia de nunca persistir
+  credenciais no chip continua valendo. O resto (modo STA, `setAutoReconnect`, retentativa por
+  temporizador) e o mesmo da origem.
+- `update()` e chamado a cada `loop()` e nunca espera conexao: `WiFi.disconnect(false)` + `WiFi.begin()`
+  espacados por `WIFI_RETRY_MS` (10 s). O Wi-Fi roda no INICIO do loop para que o NTP sincronize o mais
+  cedo possivel, mas nada bloqueia a amostragem de 100 ms.
+- Medicao de tamanho registrada como dado de decisao: com Wi-Fi o firmware passou de 441.525 B para
+  **811.681 B (51,6% do slot de 1,5 MiB)** e a RAM de 28.080 B para 46.908 B. E o primeiro numero real
+  para a pendencia 3 de `docs/HARDWARE_OTA_DECISIONS.md`; TLS/MQTT/Telegram ainda nao entraram.
+- O `include/secrets.h` do responsavel fixa `OTA_FIRMWARE_URL`/`OTA_VERSION_URL` para
+  `jbacampos/MoniDG_ESP32` com o asset `MoniDG.bin`. Isso antecipa a decisao 6 (identidade/asset do
+  `/ota`) e precisa ser reconciliado com `OTA_ASSET_NAME`/`include/ota_asset.h` na Etapa 12.
+- Estado: build, conexao real, indisponibilidade de rede e reconexao verificados; queda do AP em pleno
+  funcionamento nao exercitada (mesmo caminho de codigo da indisponibilidade).
+
+

@@ -7,25 +7,28 @@
 #include <sys/time.h>
 
 #include "config.h"
+#include "credentials.h"
 #include "input_monitor.h"
 #include "session_lifecycle.h"
 #include "state_store.h"
 #include "tb_queue.h"
 #include "time_source.h"
 #include "types.h"
+#include "wifi_manager.h"
 
-// Etapa 7: relogio e regras de timestamp (TsKind) sobre a persistencia da Etapa 6.
+// Etapa 8: Wi-Fi nao bloqueante sobre o relogio (Etapa 7) e a persistencia (Etapa 6).
 //
-// This is still a bench target - there is no Wi-Fi, MQTT or Telegram - but it already honours the
-// three rules the clock layer exists for:
+// This is still a bench target - there is no MQTT or Telegram - but it already honours the rules the
+// clock, storage and connectivity layers exist for:
 //   1. millis() is NEVER used as a Unix epoch: before a reference clock exists a timestamp is
 //      tagged SessionMillis, and a record written by a PREVIOUS session is demoted to LostSession
 //      at boot (a reboot restarts millis(), so resolving it against this session's reference would
 //      invent an epoch that never existed - see include/session_lifecycle.h);
 //   2. the first valid reference clock resolves what can be resolved, exactly once, and never
 //      fabricates an absolute time for what cannot (the queue and the persisted stamps);
-//   3. a confirmed GPIO change is still written to flash BEFORE anything network-related, and a
-//      storage/clock failure never stops the acquisition.
+//   3. a confirmed GPIO change is written to flash BEFORE anything network-related, and a
+//      storage/clock/network failure never stops the acquisition: WiFiManager::update() is called
+//      every loop and never waits for a connection.
 //
 // The filesystem is never formatted automatically. On a new board (or after changing the
 // partition table) send the filesystem image once: pio run -t uploadfs.
@@ -35,12 +38,15 @@ InputMonitor inputs;
 TimeSource timeSource;
 StateStore stateStore;
 TbQueue tbQueue;
+WiFiManager wifi;
 
 PersistedState persisted{};
 
 uint32_t lastSample = 0;
 uint32_t lastDiag = 0;
 bool fsMounted = false;
+// Last observed Wi-Fi state, only to log the connect/disconnect EDGE once (no polling spam).
+bool wifiWasConnected = false;
 // True when state.bin was loaded, i.e. the persisted stamps belong to a PREVIOUS session and must
 // be demoted before anything can try to resolve them.
 bool haveState = false;
@@ -145,6 +151,10 @@ void printBootBanner() {
    Serial.printf("TEMPO : amostra %u ms | debounce %u ms | estabilizacao %u..%u ms\n", static_cast<unsigned>(INPUT_SAMPLE_MS),
                  static_cast<unsigned>(INPUT_DEBOUNCE_MS), static_cast<unsigned>(INPUT_STABILIZE_MS),
                  static_cast<unsigned>(INPUT_STABILIZE_MAX_MS));
+   // Which network the single TEST_MODE switch selected, and whether secrets.h is still a template.
+   // The password is NEVER printed.
+   Serial.printf("REDE  : STA | ambiente=%s | ssid=\"%s\" | credencial=%s\n", TEST_MODE ? "TESTE" : "PRODUCAO", ACTIVE_WIFI_SSID,
+                 wifiCredentialsPending() ? "PENDENTE" : "ok");
 
    if (BENCH_EPOCH_SEED_S > 0) {
       // Loud on purpose: a seeded clock is bench evidence and must never be read as a real NTP sync.
@@ -204,6 +214,13 @@ void printStorage(const char *tag) {
                  static_cast<unsigned>(total > used ? total - used : 0), static_cast<unsigned>(pendingFileBytes()),
                  static_cast<unsigned>(tbQueue.count()), static_cast<unsigned>(persisted.tbLogHead),
                  static_cast<unsigned>(persisted.tbGapCount));
+}
+
+// Wi-Fi diagnostic: status, IP and RSSI. Never prints the password.
+void printWifi(const char *tag) {
+   Serial.printf("[%lu] %s: wifi=%s ip=%s rssi=%d dBm | ntp=%d | credencial=%s\n", static_cast<unsigned long>(millis()), tag, wifi.statusText(),
+                 wifi.localIp().c_str(), static_cast<int>(wifi.rssi()), timeSource.synced() ? 1 : 0,
+                 wifi.credentialsPending() ? "PENDENTE" : "ok");
 }
 
 void printPower(const char *tag, const PowerState &state) {
@@ -455,6 +472,10 @@ void setup() {
       Serial.println("STATE: timestamps persistidos rebaixados para LostSession.");
    }
 
+   // Connectivity starts only after the state image is loaded (a future OTA boot depends on that
+   // order) and before the acquisition: from here on update() is called on every loop.
+   wifi.begin();
+
    inputs.begin();
 
    const PowerState &initial = inputs.state();
@@ -482,6 +503,10 @@ void setup() {
    }
 
    printClock("boot");
+   printWifi("boot");
+   // Seed the edge detector with the state already reached during setup, so the first loop does not
+   // log the same connection twice.
+   wifiWasConnected = wifi.connected();
    printStorage("boot");
    printHistory("boot");
    lastSample = millis();
@@ -490,6 +515,24 @@ void setup() {
 
 void loop() {
    const uint32_t now = millis();
+
+   // Etapa 8: non-blocking connectivity, first in the loop so a connection is noticed as early as
+   // possible (the NTP sync then happens on this or the next iteration) and never delays the
+   // sampling below.
+   wifi.update(now);
+
+   const bool wifiUp = wifi.connected();
+
+   if (wifiUp != wifiWasConnected) {
+      wifiWasConnected = wifiUp;
+
+      if (wifiUp) {
+         Serial.printf("[%lu] REDE: conectado - ip=%s rssi=%d dBm\n", static_cast<unsigned long>(millis()), wifi.localIp().c_str(), static_cast<int>(wifi.rssi()));
+      } else {
+         Serial.printf("[%lu] REDE: sem conexao (status=%s) - aquisicao continua, nova tentativa a cada %u ms\n", static_cast<unsigned long>(millis()),
+                       wifi.statusText(), static_cast<unsigned>(WIFI_RETRY_MS));
+      }
+   }
 
    // Bench-only (BENCH_EPOCH_SEED_* in config.h): seeds the system clock after the configured delay
    // so the interval WITHOUT a reference - the real field condition until Wi-Fi exists - can be
@@ -520,6 +563,7 @@ void loop() {
 
    if (static_cast<uint32_t>(now - lastDiag) >= STORAGE_DIAG_MS) {
       lastDiag = now;
+      printWifi("diagnostico");
       printStorage("diagnostico");
    }
 }

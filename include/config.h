@@ -23,6 +23,16 @@ constexpr uint32_t INPUT_STABILIZE_MS = 400;
 constexpr uint32_t INPUT_STABILIZE_MAX_MS = INPUT_STABILIZE_MS + (4UL * INPUT_DEBOUNCE_MS);
 
 // -----------------------------------------------------------------------------
+// Rede (Etapa 8)
+//
+// Espacamento minimo entre tentativas de reconexao Wi-Fi. Tem de ser folgado o bastante para a
+// aquisicao dos GPIOs (100 ms) e o debounce (150 ms) nunca serem prejudicados: a tentativa em si e
+// nao bloqueante, mas uma rajada de reconexoes gera log e trafego de radio desnecessarios.
+// -----------------------------------------------------------------------------
+
+constexpr uint32_t WIFI_RETRY_MS = 10000;
+
+// -----------------------------------------------------------------------------
 // Identidade do firmware (banner de boot / diagnostico)
 //
 // A decisao definitiva de identidade e do /ota (nome do asset, repositorio) continua pendente em
@@ -32,7 +42,23 @@ constexpr uint32_t INPUT_STABILIZE_MAX_MS = INPUT_STABILIZE_MS + (4UL * INPUT_DE
 
 constexpr char FIRMWARE_VERSION[] = "1.6.1";
 constexpr char DEVICE_ID[] = "DG-01";
-constexpr char FIRMWARE_STAGE[] = "Etapa 7 - relogio e timestamps (TsKind)";
+constexpr char FIRMWARE_STAGE[] = "Etapa 8 - Wi-Fi nao bloqueante";
+
+// -----------------------------------------------------------------------------
+// Modo de teste - a UNICA chave de roteamento teste/producao
+//
+// Mudar SOMENTE este valor seleciona, num unico lugar, quais credenciais e destinos TODA
+// comunicacao de Telegram e ThingsBoard usa:
+//   false -> producao (grupo de Telegram e dispositivo ThingsBoard de producao)
+//   true  -> teste    (grupo de teste e dispositivo "Teste MQTT")
+//
+// Os modulos de comunicacao nunca escolhem ambiente por conta propria: eles consomem as constantes
+// ACTIVE_* de include/credentials.h, derivadas desta flag. Nada precisa ser comentado/descomentado
+// em outro lugar. O token do GitHub usado pelo /ota (TELEGRAM_REPO_TOKEN) e INDEPENDENTE desta
+// chave. Herdado do Monitora_DG sem mudanca de significado.
+// -----------------------------------------------------------------------------
+
+constexpr bool TEST_MODE = true; // true = teste, false = producao
 
 // -----------------------------------------------------------------------------
 // Semeacao de bancada do relogio (Etapa 7)
