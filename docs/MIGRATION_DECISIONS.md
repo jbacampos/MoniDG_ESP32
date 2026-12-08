@@ -244,3 +244,21 @@ nenhuma delas altera as regras funcionais invariaveis deste projeto.
 - Pendente: ensaio de `/reboot` e de chat nao autorizado ao vivo; `/s` nao persiste offset (so os
   comandos que podem reiniciar) e um reboot imediato depois dele pode reentregar o ultimo update.
 
+
+## Etapa 11a — aviso de boot no Telegram
+
+- Retencao **"Model B"** da origem preservada: exatamente **um** aviso de boot no chat, com o id novo e o
+  anterior pendente persistidos **antes** de apagar; enquanto a exclusao do anterior nao e confirmada,
+  nenhum aviso novo e criado. Exclusao recusada permanentemente descarta o id (nunca trava o Telegram).
+- **Texto enriquecido a pedido do responsavel** (referencia MoniRes): identificacao do aparelho, firmware,
+  motivo do boot, rede (IP/RSSI), heap livre/minimo, hora e os quatro estados. A origem enviava apenas
+  reiniciado/versao/motivo.
+- **Sem NTP no momento do envio** (o aviso sai ~2 s apos o boot): a linha de hora diz
+  `sem NTP (sincroniza depois)` em vez de um hifen. Esperar o NTP poderia suprimir o aviso em rede sem
+  sincronizacao.
+- **Gate de retentativa** da origem (3 s dobrando ate 60 s, respeitando `retry_after`): falha transitoria
+  nao vira rajada; falha fatal (401/403/400/409) abandona o aviso neste boot, e uma nova transicao
+  confirmada reabre a chance.
+- Pendente nesta etapa: linha visual (VisualQueue), stickers Oliver/Huno com fases persistidas,
+  manutencao de stickers/textos e o "Rodou Xh Ym" do MoniRes (exigiria um registro de boot persistido).
+

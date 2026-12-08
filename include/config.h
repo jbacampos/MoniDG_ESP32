@@ -42,7 +42,7 @@ constexpr uint32_t WIFI_RETRY_MS = 10000;
 
 constexpr char FIRMWARE_VERSION[] = "1.6.1";
 constexpr char DEVICE_ID[] = "DG-01";
-constexpr char FIRMWARE_STAGE[] = "Etapa 9 - ThingsBoard (MQTT/TLS) e fila";
+constexpr char FIRMWARE_STAGE[] = "Etapa 11 - Telegram: aviso de boot";
 
 // -----------------------------------------------------------------------------
 // Modo de teste - a UNICA chave de roteamento teste/producao

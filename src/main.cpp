@@ -91,6 +91,18 @@ bool tgPhaseStuck = false; // diagnostic mirror of the last evaluation
 
 // Diagnostic-only: defined below, used by the command gate.
 const char *phaseName(uint8_t phase);
+
+// Telegram retry gate shared by the boot notice and (later, Etapa 11) the visual line. A failed send
+// must not be repeated on every loop pass: each attempt is a TLS round-trip and a group chat accepts
+// only 20 messages per minute, so a burst only adds 429 (message flood) to the original problem.
+// Curve: 3 s doubling up to 60 s, plus Telegram's retry_after.
+bool tgRetryPending = false;
+uint32_t tgRetryNextMillis = 0;
+uint16_t tgRetryAttempts = 0;
+
+// Boot notice state (RAM only): sent once per boot; abandoned when the failure is permanent.
+bool bootTextSent = false;
+bool bootNoticeAbandoned = false;
 // True when state.bin was loaded, i.e. the persisted stamps belong to a PREVIOUS session and must
 // be demoted before anything can try to resolve them.
 bool haveState = false;
@@ -912,6 +924,191 @@ void handleTelegramCommands(uint32_t now) {
 
 
 
+bool telegramRetryWaiting() {
+   if (!tgRetryPending) {
+      return false;
+   }
+
+   if (static_cast<int32_t>(millis() - tgRetryNextMillis) < 0) {
+      return true;
+   }
+
+   tgRetryPending = false;
+   return false;
+}
+
+// A step succeeded (or was abandoned): the next one runs immediately.
+void telegramRetryClear() {
+   tgRetryPending = false;
+   tgRetryAttempts = 0;
+}
+
+void telegramRetrySchedule(const char *label) {
+   if (tgRetryAttempts < 0xFFFF) {
+      tgRetryAttempts++;
+   }
+
+   uint16_t shifts = (tgRetryAttempts > 0) ? static_cast<uint16_t>(tgRetryAttempts - 1) : 0;
+
+   if (shifts > 6) {
+      shifts = 6;
+   }
+
+   uint32_t delayMs = TELEGRAM_RETRY_BACKOFF_MIN_MS << shifts;
+
+   if (delayMs > TELEGRAM_RETRY_BACKOFF_MAX_MS) {
+      delayMs = TELEGRAM_RETRY_BACKOFF_MAX_MS;
+   }
+
+   uint32_t retryAfterMs = static_cast<uint32_t>(telegram.lastRetryAfterSeconds()) * 1000UL;
+
+   if (retryAfterMs > (TELEGRAM_RETRY_AFTER_MAX_S * 1000UL)) {
+      retryAfterMs = TELEGRAM_RETRY_AFTER_MAX_S * 1000UL;
+   }
+
+   if (retryAfterMs > delayMs) {
+      delayMs = retryAfterMs;
+   }
+
+   tgRetryPending = true;
+   tgRetryNextMillis = millis() + delayMs;
+
+   Serial.printf("[%lu] TG: retry %s em=%lums tentativa=%u\n", static_cast<unsigned long>(millis()), label, static_cast<unsigned long>(delayMs),
+                 tgRetryAttempts);
+}
+
+// Resolves a persisted message id awaiting deletion. Returns true when the id no longer blocks the
+// caller, which must then clear it and persist: Telegram confirmed the deletion, the message was
+// already gone, or Telegram refused it permanently (older than 48 h / bot without the right).
+// false means a transient failure: keep the id and retry later.
+bool resolvePendingDelete(int32_t &pendingId, const char *label) {
+   const Telegram::DeleteResult result = telegram.deleteMessage(pendingId);
+
+   if (result == Telegram::DeleteResult::Failed) {
+      return false;
+   }
+
+   if (result == Telegram::DeleteResult::Impossible) {
+      Serial.printf("[%lu] TG: %s: exclusao impossivel (mais de 48h ou bot sem direito) id=%ld; id descartado\n",
+                    static_cast<unsigned long>(millis()), label, static_cast<long>(pendingId));
+   }
+
+   return true;
+}
+
+
+// Boot notice text. The origin sends "reiniciado / versao / motivo"; here the basic diagnostics that
+// MoniRes shows are added (device id, network, heap, local time and the four states), all of which are
+// already known a few seconds after boot and cost nothing to read.
+String buildBootMessage() {
+   char line[512];
+   char when[40];
+
+   if (timeSource.synced()) {
+      char stamp[24];
+      TimeSource::formatBrasilia(timeSource.now().value, stamp, sizeof(stamp));
+      snprintf(when, sizeof(when), "%s", stamp);
+   } else {
+      // The notice is sent as soon as Telegram answers (~2 s after boot), usually BEFORE the first NTP
+      // sync. Saying so is better than printing a placeholder that looks like a bug.
+      snprintf(when, sizeof(when), "sem NTP (sincroniza depois)");
+   }
+
+   const PowerState &s = inputs.state();
+
+   snprintf(line, sizeof(line),
+            "MoniDG reiniciado (dev %s)\nFirmware: %s\nMotivo: %s\nRede: %s (%d dBm)\nHeap: %uk livre, min %uk\nHora: %s\n"
+            "Estado: rede=%d alim=%d offgrid=%d gerador=%d",
+            DEVICE_ID, FIRMWARE_VERSION, rebootReasonDescription(bootReasonCode), wifi.localIp().c_str(), static_cast<int>(wifi.rssi()),
+            static_cast<unsigned>(ESP.getFreeHeap() / 1024U), static_cast<unsigned>(ESP.getMinFreeHeap() / 1024U), when, s.redeDisponivel ? 1 : 0,
+            s.alimentacaoRede ? 1 : 0, s.alimentacaoOffgrid ? 1 : 0, s.alimentacaoGerador ? 1 : 0);
+
+   return String(line);
+}
+
+// Sends exactly ONE boot notice per boot, as soon as Telegram is reachable.
+//
+// Retention (Model B, same as the origin): exactly one reboot notice is kept in the chat.
+// lastBootMessageId is the current one and bootDeletePendingId is a previous one whose deletion
+// Telegram has not confirmed yet (retried until it succeeds or is permanently refused).
+void serviceBootNotice() {
+   if (!wifi.connected() || telegramCredentialsPending() || bootNoticeAbandoned) {
+      return;
+   }
+
+   if (telegramRetryWaiting()) {
+      return; // a previous failure is still backing off
+   }
+
+   // A previous notice awaiting its deletion is resolved FIRST - on every pass, even after this boot's
+   // notice was sent. While it is pending no new notice is created.
+   if (persisted.bootDeletePendingId != 0) {
+      if (resolvePendingDelete(persisted.bootDeletePendingId, "notificacao de boot anterior")) {
+         persisted.bootDeletePendingId = 0;
+         saveState();
+
+         Serial.printf("[%lu] TG: notificacao de boot anterior apagada (pendente)\n", static_cast<unsigned long>(millis()));
+      } else {
+         telegramRetrySchedule("notificacao de boot anterior");
+         return;
+      }
+   }
+
+   if (bootTextSent) {
+      return;
+   }
+
+   const bool fromUpdate = (persisted.pendingBootReason == BOOT_REASON_OTA);
+
+   int32_t messageId = 0;
+
+   if (telegram.sendText(buildBootMessage(), messageId) && messageId > 0) {
+      telegramRetryClear();
+
+      const int32_t previousId = persisted.lastBootMessageId;
+
+      // Persist the new id (and the previous one as pending) BEFORE deleting, so a failure between the
+      // two steps can never lose the current reboot notice.
+      persisted.lastBootMessageId = messageId;
+      persisted.bootDeletePendingId = (previousId > 0 && previousId != messageId) ? previousId : 0;
+
+      // Consume the OTA marker only after the message was actually delivered, in the same save.
+      if (fromUpdate) {
+         persisted.pendingBootReason = BOOT_REASON_NONE;
+      }
+
+      saveState();
+
+      bootTextSent = true;
+
+      Serial.printf("[%lu] TG: notificacao de boot enviada (motivo=%s) id=%ld\n", static_cast<unsigned long>(millis()),
+                    rebootReasonDescription(bootReasonCode), static_cast<long>(messageId));
+
+      // Etapa 11: enqueueVisual(inputs.state()) - the visual line follows the boot text.
+      if (persisted.bootDeletePendingId != 0) {
+         if (resolvePendingDelete(persisted.bootDeletePendingId, "notificacao de boot anterior")) {
+            persisted.bootDeletePendingId = 0;
+            saveState();
+
+            Serial.printf("[%lu] TG: notificacao de boot anterior apagada\n", static_cast<unsigned long>(millis()));
+         } else {
+            Serial.printf("[%lu] TG: notificacao de boot anterior: apagar falhou id=%ld\n", static_cast<unsigned long>(millis()),
+                          static_cast<long>(persisted.bootDeletePendingId));
+            telegramRetrySchedule("notificacao de boot anterior");
+         }
+      }
+   } else if (telegram.lastErrorFatal()) {
+      // Nothing can be delivered this boot (token/chat/rights): not retried until the next transition,
+      // so the loop is not turned into a request storm.
+      bootNoticeAbandoned = true;
+      Serial.printf("[%lu] TG: aviso de boot abandonado neste boot (error_code=%d sem recuperacao possivel)\n",
+                    static_cast<unsigned long>(millis()), telegram.lastErrorCode());
+   } else {
+      telegramRetrySchedule("aviso de boot");
+   }
+}
+
+
 } // namespace
 
 void setup() {
@@ -1076,6 +1273,7 @@ void loop() {
          // The unchanged-since-boot case still has to be recorded: handleTransition decides.
          if (!samePowerState(state, persisted.power)) {
             handleTransition(state, timeSource.now());
+            bootNoticeAbandoned = false; // a new transition is a fresh chance for the Telegram API
          }
          inputs.clearChanged();
       }
@@ -1098,6 +1296,9 @@ void loop() {
    // Etapa 10: command polling. Non-blocking and internally rate-limited; it is the LAST thing in the
    // loop so nothing it does can delay the sampling above.
    handleTelegramCommands(now);
+
+   // Etapa 11a: exactly one boot notice per boot, sent as soon as Telegram is reachable.
+   serviceBootNotice();
 
    if (static_cast<uint32_t>(now - lastDiag) >= STORAGE_DIAG_MS) {
       lastDiag = now;

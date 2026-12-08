@@ -551,6 +551,56 @@ quando o comando pode reiniciar.
 - Visual/stickers/notificacoes continuam na Etapa 11.
 
 
+## Etapa 11a - aviso de boot no Telegram (fatia da Etapa 11)
+
+Escopo desta fatia: a **mensagem de boot** (uma por boot, com informacoes basicas), com o modelo de
+retencao e o gate de retentativa da origem. A linha visual, os stickers (Oliver/Huno) e a manutencao de
+stickers continuam na Etapa 11 completa.
+
+### Arquivos
+
+| Arquivo | Origem | Situacao |
+|---|---|---|
+| `src/main.cpp` | `Monitora_DG` | `serviceBootNotice()`, `buildBootMessage()`, `telegramRetryWaiting/Clear/Schedule()`, `resolvePendingDelete()` e o reset de `bootNoticeAbandoned` na transicao |
+| `include/config.h` | - | `FIRMWARE_STAGE` da etapa; as constantes de backoff ja vieram na Etapa 10 |
+
+Nenhum formato persistido muda: a retencao usa `lastBootMessageId` e `bootDeletePendingId`, campos que ja
+existiam em `PersistedState` (types.h, copiado identico).
+
+### Deltas / decisoes
+
+1. **Retencao "Model B" preservada**: exatamente um aviso de boot fica no chat. O id novo e o anterior
+   pendente sao persistidos **antes** de apagar; enquanto a exclusao do anterior nao e confirmada, nenhum
+   aviso novo e criado. Exclusao recusada de forma permanente (mais de 48 h / bot sem direito) descarta o
+   id em vez de travar o caminho do Telegram.
+2. **Texto enriquecido (pedido do responsavel, inspirado no MoniRes)**: alem de "reiniciado / versao /
+   motivo" da origem, o aviso traz identificacao do aparelho, rede (IP e RSSI), heap livre/minimo, hora e
+   os quatro estados. Tudo ja disponivel poucos segundos apos o boot.
+3. **`Hora` explicita quando nao ha NTP**: o aviso sai ~2 s apos o boot, antes da primeira sincronizacao
+   SNTP; em vez de um hifen (que parece defeito) a linha diz `sem NTP (sincroniza depois)`.
+4. **Gate de retentativa da origem** (3 s dobrando ate 60 s, respeitando `retry_after`): um envio falho
+   nao se transforma em rajada. Falha **fatal** (401/403/400/409) abandona o aviso neste boot ate a
+   proxima transicao confirmada.
+
+### Evidencia de bancada (2026-12-08)
+
+| Ensaio | Resultado |
+|---|---|
+| `/reboot` real (15:13) | `Comando /reboot recebido. Reiniciando.` enviado, placa reiniciou e o comando **nao repetiu** (offset persistido antes do reset) |
+| Aviso de boot apos o reboot | `TG: sendMessage chat_id=-5556602858 result.message_id=811`, `http=200` e `TG: notificacao de boot enviada (motivo=Energizacao) id=811` |
+| Retencao Model B | no boot seguinte: `id=812` enviado e `TG: notificacao de boot anterior apagada` (a 811 saiu do chat) |
+| Build | `pio run` **SUCCESS**, 998.661 B (63,5% do slot), RAM 48.448 B (14,8%), zero warnings |
+
+### Limitacoes registradas
+
+- **Aviso de boot antes do NTP**: a linha `Hora` mostra `sem NTP` no boot normal (o aviso e imediato; a
+  sincronizacao chega depois). Um aviso que esperasse o NTP poderia nunca sair em rede sem NTP.
+- **"Rodou Xh Ym" do MoniRes nao existe aqui**: exigiria persistir um registro de boot anterior (o
+  `boot_record.h` do MoniRes); registrado como pendencia da Etapa 11 completa.
+- **Linha visual, stickers e manutencao nao portados** (Etapa 11 completa). O `enqueueVisual()` do
+  caminho do aviso esta marcado no codigo.
+
+
 Convencao de fim de linha e verificacao por hash. Os arquivos criados nesta migracao
 (`include/config.h`, `src/main.cpp`, `src/input_monitor.*`, docs) usam CRLF; os arquivos **copiados** das
 origens mantem os bytes originais - e eles nao sao todos LF (`types.h`, `tb_queue.h`, `time_source.h` e

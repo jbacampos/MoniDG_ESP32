@@ -37,7 +37,12 @@ O projeto original permanece como referencia e nao deve ser editado por esta mig
   `/ota` (este responde que o canal entra na Etapa 12). Autorizacao por chat e gate de fase travada
   preservados. **Validado em placa em 2026-12-08**: dois `/s` reais no chat de teste, com o offset
   avancando e sem repeticao (`offset_before == offset_after`, `received=0`).
-- Firmware funcional ainda nao portado: mensagens visuais/stickers (Etapa 11) e OTA (Etapa 12).
+- Etapa 11a: **aviso de boot no Telegram** — uma mensagem por boot, com o modelo de retenção da origem
+  (a anterior é apagada) e informações básicas inspiradas no MoniRes: aparelho, firmware, motivo, rede
+  (IP/RSSI), heap, hora e os 4 estados. **Validado em placa em 2026-12-08** (`id=811` e depois `id=812`,
+  com a anterior apagada). Retentativa com backoff 3→60 s e abandono em erro fatal.
+- Firmware funcional ainda nao portado: linha visual, stickers Oliver/Huno (fases persistidas), manutencao
+  de stickers/textos (resto da Etapa 11) e OTA (Etapa 12).
   `src/main.cpp` continua sendo um alvo de bancada, mas ja com a cadeia completa de dados.
 - Nenhuma credencial real deve ser copiada para este projeto ou versionada - ver "Credenciais".
 
@@ -213,6 +218,25 @@ aceite - a conversao dos registros **desta** sessao:
 - Uma sequencia de notificacao em andamento nao bloqueia o poll: se uma fase nao avanca por
   `TELEGRAM_PHASE_STUCK_MS`, os comandos sao liberados.
 - Custo: cada `getUpdates` fecha a conexao TLS (como na origem), ~2,3 s por poll.
+
+### Aviso de boot (Etapa 11a)
+
+Uma mensagem por boot, enviada assim que o Telegram responde (~2 s depois de ligar). Exemplo do formato:
+
+```text
+MoniDG reiniciado (dev DG-01)
+Firmware: 1.6.1
+Motivo: Reinício (/reboot)
+Rede: 192.168.68.68 (-62 dBm)
+Heap: 235k livre, min 229k
+Hora: sem NTP (sincroniza depois)
+Estado: rede=0 alim=0 offgrid=0 gerador=0
+```
+
+- Exatamente **um** aviso fica no chat: o anterior é apagado depois que o novo é confirmado.
+- `Hora` mostra `sem NTP` porque o envio acontece antes da primeira sincronização; numa próxima versão
+  pode-se adicionar o "Rodou Xh Ym" do MoniRes (exige um registro de boot persistido).
+- Falha de envio entra em backoff (3 → 60 s); erro fatal (401/403/400/409) abandona o aviso neste boot.
 
 ## Particoes
 
