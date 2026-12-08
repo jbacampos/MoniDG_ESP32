@@ -673,6 +673,99 @@ acima; esta secao fecha o restante.
   a acompanhar antes da Etapa 12).
 
 
+## Etapa 12 - OTA real (protocolo github_ota)
+
+Escopo do plano: implementar/adaptar o fluxo OTA no ESP32 depois de aprovadas as particoes e o
+mecanismo, verificando tamanho, destino, integridade, timeouts, falha de download e reboot apos sucesso;
+uma falha deve preservar a imagem funcional, nao pode ser repetida automaticamente e o funcionamento
+normal continua quando a atualizacao nao pode ocorrer.
+
+### Arquivos
+
+| Arquivo | Origem | Situacao |
+|---|---|---|
+| `include/ota.h`, `src/ota.cpp` | **novo** | fluxo OTA do ESP32 (`Update`/`HTTPClient`); protocolo da origem preservado |
+| `include/ota_version.h` | `MoniRes_ESP32` | **copia identica** (`996B064D...`) - politica semver pura |
+| `include/github_ota_ca.h` | `MoniRes_ESP32` | **copia identica** (`40281D05...`) - bundle Sectigo E46 + ISRG X1 + Root YR |
+| `src/main.cpp` | adaptado | `runPendingOtaIfRequested()` (espera de rede + instalacao) e `/ota` real |
+| `include/config.h` | novo conteudo | `OTA_ASSET_NAME`, `OTA_USER_AGENT`, timeouts, `OTA_BOOT_WIFI_WAIT_MS`, `BENCH_OTA_URL`, `FIRMWARE_VERSION` 1.7.0 |
+| `test/host/test_logic.cpp` | acrescimo | `testOtaVersion()` (20 verificacoes) |
+
+**Por que nao um porte linha a linha do `ota.cpp` de origem (47 KB):** aquele arquivo e'
+`ESPhttpUpdate` + BearSSL + `Updater`, APIs que **nao existem** no core ESP32. O *protocolo* foi
+preservado (checkVersion sem gravar flash -> pedido persistido + reboot -> instalacao no boot seguinte
+com o heap limpo) e o motor foi reescrito sobre `Update`/`HTTPClient`, seguindo o `github_ota` do
+MoniRes. A politica de versao e a CA sao copias identicas, com teste host.
+
+### Deltas e decisoes
+
+1. **Marcador consumido ANTES da tentativa**: uma falha de rede/GitHub/download/imagem nunca vira ciclo
+   de reinicializacoes. A origem faz o mesmo.
+2. **Espera limitada pela rede** (`OTA_BOOT_WIFI_WAIT_MS`, 30 s): sem ela a tentativa roda em ~1,9 s,
+   antes de a interface subir, e falha na hora. **Bug encontrado e corrigido na bancada** (detalhe
+   abaixo).
+3. **`Update.end(true)` e' o unico ponto que troca o slot de boot**: qualquer falha anterior aborta o
+   `Update` e a imagem em execucao continua bootavel.
+4. **Aviso de boot honesto**: quando a instalacao falha, o marcador e' limpo (o proximo boot e'
+   classificado normalmente) e o aviso ganha a linha `OTA: tentativa falhou - imagem atual mantida`.
+5. **`BENCH_OTA_URL`** (vazio em campo): modo de bancada que dispensa release publicada, dispara uma
+   vez por boot e e' o UNICO caminho que aceita `http://`. A CA e' escolhida por host (Telegram GoDaddy
+   para o host de arquivos do Telegram; bundle do GitHub para todo o resto). Permite provar a troca real
+   de imagem sem publicar release.
+6. **Sem rollback automatico**: `esp_ota_mark_app_valid_cancel_rollback()` exige
+   `CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE` (bootloader customizado). A garantia implementada e' outra e
+   igualmente forte: o slot so muda depois de a imagem inteira ser gravada e verificada.
+
+### Build
+
+| Item | Valor |
+|---|---|
+| `pio run` | **SUCCESS**, zero warnings |
+| Flash | **1.057.541 B de 1.572.864 B (67,2% do slot)** |
+| RAM | **50.712 B de 327.680 B (15,5%)** |
+| Harness host | **545 verificacoes, 0 falhas** (525 + 20 da politica de versao) |
+
+### Evidencia de bancada (2026-12-08) - **atualizacao real de uma versao para outra**
+
+```text
+[2027] OTA: pedido pendente; iniciando instalacao (modo bancada) apos 200ms de espera pela rede
+[2028] OTA: inicio alvo=app1 @0x190000 (1572864 B) (TLS)
+[5563] OTA: http=200
+[90624] OTA: imagem gravada (1062352 B) e slot de boot atualizado
+OTA: imagem instalada; reiniciando.
+
+ MoniDG_ESP32 - Etapa 11 - Telegram: aviso de boot
+ fw=1.7.0 dev=DG-01 plataforma=ESP32 build=Dec  8 2026 16:32:48
+SLOT  : app1 @0x190000 (1536 KiB, subtipo 0x11)
+STATE: head=0 gaps=0 | boot_reason=9 (Atualizacao OTA (/ota))
+[5682] TG: notificacao de boot enviada (motivo=Atualizacao OTA (/ota)) id=870
+```
+
+A placa saiu da **1.6.1 em `app0`** e passou a rodar a **1.7.0 em `app1`**, com o `boot_reason` OTA
+correto e o aviso de boot reportando a atualizacao.
+
+### Falhas exercitadas (as duas preservaram a imagem)
+
+| Cenario | Resultado |
+|---|---|
+| Firewall/isolamento de clientes bloqueando o servidor local | nenhuma requisicao chegou; `http=-1`; imagem 1.6.1 mantida; sem ciclo |
+| Tentativa antes de a interface subir (bug do porte) | `http=-1` em **17 ms**; imagem mantida; corrigido com a espera de rede |
+| `/ota` sem release publicada (GitHub 404) | previsto: `checkVersion` devolve `Unknown` e o aparelho responde "nao foi possivel verificar" sem reiniciar |
+
+### Limitacoes registradas
+
+- **A consulta real ao GitHub nao foi exercitada em placa**: o repositorio ainda nao tem release (a API
+  devolve 404, conferido do PC). O caminho de falha esta implementado e a politica semver tem teste
+  host, mas o primeiro release publicado e' que fecha essa evidencia.
+- **Sem rollback automatico** (ver delta 6).
+- O download de 1 MB levou **~85 s** (host de arquivos do Telegram, TLS no ESP32); um asset do GitHub/CDN
+  tende a ser mais rapido.
+- A imagem instalada por OTA foi construida antes do ajuste do `FIRMWARE_STAGE`, entao o banner dela
+  ainda diz "Etapa 11" - apenas cosmetico; a versao (`1.7.0`) e' o dado que conta.
+- `/ota force` nao foi exposto: `tg_commands.h` (copia identica) reconhece apenas `/ota`; a politica pura
+  `ota_version::shouldInstall(..., force)` ja suporta o modo forcado quando o comando for estendido.
+
+
 Convencao de fim de linha e verificacao por hash. Os arquivos criados nesta migracao
 (`include/config.h`, `src/main.cpp`, `src/input_monitor.*`, docs) usam CRLF; os arquivos **copiados** das
 origens mantem os bytes originais - e eles nao sao todos LF (`types.h`, `tb_queue.h`, `time_source.h` e

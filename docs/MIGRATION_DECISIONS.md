@@ -286,3 +286,30 @@ nenhuma delas altera as regras funcionais invariaveis deste projeto.
   mensagem - e' o que prova que uma sequencia terminou (`fase=none`).
 - Pendente: ensaio de manutencao ao vivo (exige 36 h) e reboot fase a fase.
 
+
+## Etapa 12 — OTA real (protocolo github_ota)
+
+- **Protocolo preservado, motor reescrito**: `ESPhttpUpdate`/BearSSL/`Updater` nao existem no core ESP32,
+  entao o `ota.cpp` de 47 KB da origem **nao** foi copiado. O fluxo e' o mesmo (checkVersion sem gravar
+  flash -> pedido persistido + reboot -> instalacao no boot seguinte com o heap limpo) e o motor usa
+  `Update`/`HTTPClient`, como o `github_ota` do MoniRes. A CA (`github_ota_ca.h`) e a politica
+  (`ota_version.h`) sao **copias identicas**, esta ultima com 20 verificacoes no harness.
+- **Marcador consumido ANTES da tentativa**: falha de rede/GitHub/download/imagem nunca vira ciclo de
+  reinicializacoes. Em falha, `pendingBootReason` tambem e' limpo, para o boot seguinte nao ser
+  classificado como OTA, e o aviso ganha `OTA: tentativa falhou - imagem atual mantida`.
+- **Espera limitada pela rede** (`OTA_BOOT_WIFI_WAIT_MS` = 30 s) antes de tentar: **sem ela a tentativa
+  roda em ~1,9 s, antes de a interface subir, e falha em 17 ms com `http=-1`** — bug encontrado na
+  bancada e corrigido (a origem ja fazia essa espera).
+- **`Update.end(true)` e' o unico ponto que troca o slot de boot.** Qualquer erro anterior aborta o
+  `Update`: a imagem em execucao continua bootavel. Rollback automatico do ESP-IDF
+  (`esp_ota_mark_app_valid_cancel_rollback`) exigiria bootloader customizado e **nao** foi adotado.
+- **Modo de bancada** (`BENCH_OTA_URL`, vazio em campo): dispensa release publicada, dispara uma vez por
+  boot e e' o unico caminho que aceita `http://`. A CA e' escolhida pelo host (Telegram GoDaddy vs.
+  bundle do GitHub), porque o roteador do local bloqueia trafego entre clientes da LAN (o servidor local
+  nao era alcancavel: ping e HTTP falhavam).
+- `/ota force` nao exposto nesta etapa: `tg_commands.h` e' copia identica e reconhece apenas `/ota`; a
+  politica pura ja suporta o modo forcado.
+- **Estado**: atualizacao real 1.6.1 -> 1.7.0 verificada em placa (app0 -> app1, `boot_reason=9`), e dois
+  caminhos de falha exercitados sem trocar a imagem. Pendente: exercitar a consulta real ao GitHub, que
+  exige um release publicado (o repositorio ainda nao tem).
+

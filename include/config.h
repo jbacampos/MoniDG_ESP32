@@ -40,9 +40,9 @@ constexpr uint32_t WIFI_RETRY_MS = 10000;
 // identidade da origem, para que o log de bancada seja comparavel ao do ESP8266.
 // -----------------------------------------------------------------------------
 
-constexpr char FIRMWARE_VERSION[] = "1.6.1";
+constexpr char FIRMWARE_VERSION[] = "1.7.0";
 constexpr char DEVICE_ID[] = "DG-01";
-constexpr char FIRMWARE_STAGE[] = "Etapa 11 - Telegram: aviso de boot";
+constexpr char FIRMWARE_STAGE[] = "Etapa 12 - OTA (github) e aviso de boot";
 
 // -----------------------------------------------------------------------------
 // Modo de teste - a UNICA chave de roteamento teste/producao
@@ -207,3 +207,28 @@ constexpr uint32_t TELEGRAM_PHASE_STUCK_MS = 120000UL;
 // -----------------------------------------------------------------------------
 
 constexpr uint32_t BOOT_RECORD_CHECKPOINT_MS = 300000UL; // 5 min
+
+// -----------------------------------------------------------------------------
+// OTA (Etapa 12) - protocolo github_ota do MoniRes sobre o core ESP32
+// -----------------------------------------------------------------------------
+
+// Nome EXATO do asset publicado na release que carrega o binario. Definido pelo responsavel no
+// secrets.h (`OTA_FIRMWARE_URL` aponta para este nome); aqui fica a copia usada pela checagem.
+constexpr char OTA_ASSET_NAME[] = "MoniDG.bin";
+constexpr char OTA_USER_AGENT[] = "MoniDG-ESP32-OTA/1.0";
+
+constexpr uint32_t OTA_HTTP_TIMEOUT_MS = 15000UL;  // uma requisicao (consulta ou download)
+constexpr uint32_t OTA_IDLE_TIMEOUT_MS = 20000UL;  // download sem bytes novos
+
+// Espera LIMITADA pela rede no boot que executa um /ota pendente (valor da origem). Sem isso a
+// tentativa roda antes de a interface subir e falha na hora com http=-1 - foi exatamente o que a
+// bancada mostrou.
+constexpr uint32_t OTA_BOOT_WIFI_WAIT_MS = 30000UL;
+
+constexpr size_t OTA_VERSION_BODY_MAX = 16384;     // teto do JSON da release (~3,3 kB no real)
+constexpr uint32_t OTA_MIN_IMAGE_BYTES = 262144UL; // 256 KiB: imagem menor que isso e' suspeita
+
+// MODO DE BANCADA (deve ficar VAZIO em campo): quando preenchido, o /ota nao consulta o GitHub e usa
+// esta URL como imagem. Existe para provar a troca real de imagem sem publicar uma release, e e' o
+// UNICO caminho que aceita http:// (sem TLS). O banner nao muda; o log imprime "OTA: modo bancada".
+constexpr char BENCH_OTA_URL[] = "";

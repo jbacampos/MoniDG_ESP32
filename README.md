@@ -48,7 +48,14 @@ O projeto original permanece como referencia e nao deve ser editado por esta mig
   (**nenhuma repetição dentro do ciclo**), fechando a pendência da Etapa 4. **Validado em placa em
   2026-12-08**: RETORNO reconstruído no boot + FALTA com a janela de 15 s preservando o instante original,
   com `fallSticker=822` e `retSticker=825` no estado final.
-- Firmware funcional ainda nao portado: **OTA (Etapa 12)**.
+- Etapa 12: **OTA real** pelo protocolo `github_ota` sobre `Update`/`HTTPClient` do core ESP32, com a CA do
+  GitHub (`include/github_ota_ca.h`) e a política de versão pura (`include/ota_version.h`). `/ota` consulta
+  a última release e **não grava flash nem reinicia** quando não há versão nova; havendo, persiste o pedido
+  e a instalação roda no boot seguinte com o heap limpo. Falha **nunca** troca o slot de boot. **Validado
+  em placa em 2026-12-08**: atualização real **1.6.1 → 1.7.0** (`app0` → `app1`, `boot_reason=9`), mais dois
+  caminhos de falha preservando a imagem.
+- Estado: **todas as 12 etapas funcionais do plano estão implementadas**. Falta a Etapa 13
+  (integração/regressão e ensaio prolongado) e a 14 (encerramento/documentação final).
   `src/main.cpp` continua sendo um alvo de bancada, mas ja com a cadeia completa de dados.
 - Nenhuma credencial real deve ser copiada para este projeto ou versionada - ver "Credenciais".
 
@@ -243,6 +250,22 @@ Estado: rede=0 alim=0 offgrid=0 gerador=0
 - `Hora` mostra `sem NTP` porque o envio acontece antes da primeira sincronização; numa próxima versão
   pode-se adicionar o "Rodou Xh Ym" do MoniRes (exige um registro de boot persistido).
 - Falha de envio entra em backoff (3 → 60 s); erro fatal (401/403/400/409) abandona o aviso neste boot.
+
+## OTA (Etapa 12)
+
+- Fluxo: `/ota` → consulta `api.github.com` (`OTA_VERSION_URL`) com a CA do bundle do GitHub → se a tag for
+  **posterior** (semver puro) e o asset existir, responde, persiste o pedido e reinicia → no boot seguinte o
+  download vai para a partição **inativa** e `Update.end()` troca o slot. Sem versão nova, **nada** é gravado
+  e o aparelho **não** reinicia.
+- Asset esperado na release: **`MoniDG.bin`** (`OTA_ASSET_NAME`), com a tag no formato `X.Y.Z` ou `vX.Y.Z`.
+- Falha em qualquer ponto (rede, GitHub, download interrompido, imagem maior que a partição, `Update`
+  recusando) **não** troca o slot: a imagem atual continua valendo e o pedido não é repetido
+  automaticamente.
+- `OTA_BOOT_WIFI_WAIT_MS` (30 s): o boot com pedido pendente espera a rede antes de tentar — sem isso a
+  tentativa acontece em ~1,9 s e falha na hora (`http=-1`).
+- **Modo de bancada** (`BENCH_OTA_URL`, vazio em campo): dispensa release publicada e dispara sozinho uma
+  vez por boot; é o único caminho que aceita `http://`. Serve para ensaiar a troca de imagem; em campo
+  fica vazio.
 
 ## Particoes
 

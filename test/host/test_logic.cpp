@@ -25,6 +25,7 @@
 #include "input_group.h"
 #include "ota_asset.h"
 #include "ota_body.h"
+#include "ota_version.h"
 #include "session_lifecycle.h"
 #include "state_store.h"
 #include "status_msg.h"
@@ -533,6 +534,39 @@ void testResetCauseMapping() {
 
    EXPECT(!noneMapped);
    EXPECT(allDescribed);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Etapa 12: politica de versao do OTA (MAJOR.MINOR.PATCH), pura e sem comparacao textual.
+// ---------------------------------------------------------------------------------------------
+void testOtaVersion() {
+   // Formatos aceitos: X.Y.Z, com 'v'/'V' opcional e espacos nas pontas.
+   EXPECT(ota_version::isNewer("1.7.0", "1.6.1"));
+   EXPECT(ota_version::isNewer("v1.7.0", "1.6.1"));
+   EXPECT(ota_version::isNewer(" 2.0.0 ", "1.9.9"));
+   EXPECT(ota_version::isNewer("1.10.0", "1.9.0")); // numerico, nao textual
+   EXPECT(!ota_version::isNewer("1.9.0", "1.10.0"));
+
+   // Igual ou anterior nunca e' "mais nova".
+   EXPECT(!ota_version::isNewer("1.6.1", "1.6.1"));
+   EXPECT(!ota_version::isNewer("1.6.0", "1.6.1"));
+
+   // Formatos invalidos NUNCA caem para comparacao textual: nada e' instalado.
+   EXPECT(!ota_version::isNewer("1.7", "1.6.1"));
+   EXPECT(!ota_version::isNewer("1.7.0.1", "1.6.1"));
+   EXPECT(!ota_version::isNewer("v1.7.0-beta", "1.6.1"));
+   EXPECT(!ota_version::isNewer("", "1.6.1"));
+   EXPECT(!ota_version::isNewer(nullptr, "1.6.1"));
+   EXPECT(!ota_version::isNewer("1.7.0", "abc"));
+   EXPECT(!ota_version::isNewer("70000.0.0", "1.6.1")); // grupo acima de 65535
+   EXPECT(!ota_version::isNewer("1.7.0", "1.6"));
+
+   // shouldInstall: normal exige tag posterior; `force` aceita igual/anterior; tag invalida nunca.
+   EXPECT(ota_version::shouldInstall("1.7.0", "1.6.1", false));
+   EXPECT(!ota_version::shouldInstall("1.6.1", "1.6.1", false));
+   EXPECT(ota_version::shouldInstall("1.6.1", "1.6.1", true));
+   EXPECT(ota_version::shouldInstall("1.6.0", "1.6.1", true));
+   EXPECT(!ota_version::shouldInstall("lixo", "1.6.1", true));
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1308,6 +1342,7 @@ int main() {
    testSessionLifecycle();
    testResetCauseMapping();
    testTgRotation();
+   testOtaVersion();
    testContradictions();
    testVisualQueue();
    testVisualSendDecision();

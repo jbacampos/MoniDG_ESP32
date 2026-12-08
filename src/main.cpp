@@ -12,6 +12,7 @@
 #include "credentials.h"
 #include "env_tag.h"
 #include "input_monitor.h"
+#include "ota.h"
 #include "session_lifecycle.h"
 #include "state_store.h"
 #include "status_msg.h"
@@ -68,6 +69,7 @@ WiFiManager wifi;
 Telemetry telemetry;
 Telegram telegram;
 TelegramNotifier notifier;
+Ota ota;
 
 PersistedState persisted{};
 
@@ -132,6 +134,10 @@ void enqueueVisual(const PowerState &s);
 LastRun lastRun{};
 uint32_t bootCount = 0;
 uint32_t lastBootCheckpoint = 0;
+
+// Set when a pending /ota was attempted in THIS boot and the image was NOT installed. It only changes
+// the boot notice text: the reboot really was caused by /ota, but the update did not happen.
+bool otaFailedThisBoot = false;
 // True when state.bin was loaded, i.e. the persisted stamps belong to a PREVIOUS session and must
 // be demoted before anything can try to resolve them.
 bool haveState = false;
@@ -925,11 +931,44 @@ void handleTelegramCommands(uint32_t now) {
       telegram.update(now);
    }
 
-   // Etapa 12 owns the update channel (/ota). Until then the command is answered explicitly and
-   // NOTHING is persisted or restarted - a half-implemented OTA would risk the running image.
+   // Etapa 12: o canal de atualizacao agora e' real. A checagem NAO grava flash nem reinicia: um /ota
+   // sem versao nova responde com a verdade e o aparelho continua. So quando ha versao posterior (ou
+   // quando o modo de bancada aponta uma URL) o pedido e' persistido e o aparelho reinicia - a
+   // instalacao em si roda no boot seguinte, com o heap limpo (runPendingOtaIfRequested()).
    if (telegram.commandOtaRequested()) {
-      Serial.println("Comando /ota recebido (canal de atualizacao entra na Etapa 12).");
-      telegram.sendText("Comando /ota recebido, mas o canal de atualizacao ainda nao foi portado (Etapa 12). Nada foi alterado.");
+      Serial.println("Comando /ota recebido. Verificando versao publicada.");
+
+      // Libera o contexto TLS do ThingsBoard antes da checagem: dois clientes TLS ao mesmo tempo
+      // fragmentam o heap, e a checagem precisa de espaco para o JSON.
+      telemetry.closeConnection();
+
+      String remoteVersion;
+      String assetUrl;
+
+      const Ota::VersionStatus version = ota.checkVersion(remoteVersion, assetUrl);
+
+      if (version == Ota::VersionStatus::Unknown) {
+         Serial.println("OTA: versao remota indisponivel; atualizacao nao iniciada.");
+         telegram.sendText("Não foi possível verificar a versão disponível no GitHub. Atualização não iniciada.");
+      } else if (version == Ota::VersionStatus::UpToDate) {
+         Serial.printf("OTA: ja atualizado (instalada=%s remota=%s)\n", FIRMWARE_VERSION, remoteVersion.c_str());
+         telegram.sendText(String("MoniDG já está atualizado.\nVersão: ") + FIRMWARE_VERSION);
+      } else {
+         Serial.printf("OTA: nova versao %s (instalada %s); pedido persistido\n", remoteVersion.c_str(), FIRMWARE_VERSION);
+
+         telegram.sendText(String("Nova versão disponível: ") + remoteVersion + " (instalada: " + FIRMWARE_VERSION + "). Reiniciando para atualizar.");
+
+         // Persist the offset BEFORE the reboot so the same /ota is not delivered again, then the
+         // request. The install itself runs on the next boot (clean heap).
+         persisted.tgUpdateOffset = telegram.updateOffset();
+         persisted.otaRequested = true;
+         snprintf(persisted.otaAssetUrl, sizeof(persisted.otaAssetUrl), "%s", assetUrl.c_str());
+         persisted.pendingBootReason = BOOT_REASON_OTA;
+         saveState();
+
+         delay(200);
+         ESP.restart();
+      }
    }
 
    if (telegram.commandRebootRequested()) {
@@ -1073,10 +1112,11 @@ String buildBootMessage() {
 
    snprintf(line, sizeof(line),
             "MoniDG reiniciado (dev %s, boot #%lu)\nFirmware: %s\nMotivo: %s\nRodou: %s\nRede: %s (%d dBm)\nHeap: %uk livre, min %uk\n"
-            "Hora: %s\nEstado: rede=%d alim=%d offgrid=%d gerador=%d",
+            "Hora: %s\nEstado: rede=%d alim=%d offgrid=%d gerador=%d%s",
             DEVICE_ID, static_cast<unsigned long>(bootCount), FIRMWARE_VERSION, rebootReasonDescription(bootReasonCode), ran, wifi.localIp().c_str(),
             static_cast<int>(wifi.rssi()), static_cast<unsigned>(ESP.getFreeHeap() / 1024U), static_cast<unsigned>(ESP.getMinFreeHeap() / 1024U), when,
-            s.redeDisponivel ? 1 : 0, s.alimentacaoRede ? 1 : 0, s.alimentacaoOffgrid ? 1 : 0, s.alimentacaoGerador ? 1 : 0);
+            s.redeDisponivel ? 1 : 0, s.alimentacaoRede ? 1 : 0, s.alimentacaoOffgrid ? 1 : 0, s.alimentacaoGerador ? 1 : 0,
+            otaFailedThisBoot ? "\nOTA: tentativa falhou - imagem atual mantida" : "");
 
    return String(line);
 }
@@ -1444,6 +1484,73 @@ void serviceStickerMaint() {
 }
 
 
+// Runs a pending /ota installation on a clean boot. Called from setup() right after wifi.begin() and
+// BEFORE telegram.begin()/telemetry.begin(), so the OTA client is the first TLS client of the boot and
+// gets the least fragmented heap.
+//
+// The request was already consumed by the /ota handler that persisted it; here it is consumed AGAIN
+// before the attempt, so a failure (network, GitHub, download, image) can never turn into a reboot
+// cycle: the next boot simply starts normally.
+void runPendingOtaIfRequested() {
+   // Bench mode: a non-empty BENCH_OTA_URL IS the request (empty in the field). It attempts once per
+   // boot, so the image swap can be demonstrated without a published release and without a /ota command.
+   const bool bench = strlen(BENCH_OTA_URL) > 0;
+
+   if (!persisted.otaRequested && !bench) {
+      return;
+   }
+
+   persisted.otaRequested = false;
+   saveState();
+
+   const char *url = bench ? BENCH_OTA_URL : persisted.otaAssetUrl;
+
+   // Bounded wait for the network, exactly like the origin (OTA_BOOT_WIFI_WAIT_MS). The attempt runs at
+   // ~1.9 s from power-on, BEFORE the interface is up: without this wait HTTPClient fails immediately
+   // with http=-1 (measured on the bench).
+   const uint32_t waitStart = millis();
+
+   while (!wifi.connected() && static_cast<uint32_t>(millis() - waitStart) < OTA_BOOT_WIFI_WAIT_MS) {
+      wifi.update(millis());
+      delay(50);
+   }
+
+   if (!wifi.connected()) {
+      // The request was already consumed: nothing is retried automatically on the next boot.
+      otaFailedThisBoot = true;
+      persisted.pendingBootReason = BOOT_REASON_NONE;
+      saveState();
+
+      Serial.printf("[%lu] OTA: sem Wi-Fi em %lums; tentativa cancelada (imagem atual mantida)\n", static_cast<unsigned long>(millis()),
+                    static_cast<unsigned long>(OTA_BOOT_WIFI_WAIT_MS));
+      return;
+   }
+
+   Serial.printf("[%lu] OTA: pedido pendente; iniciando instalacao (%s) apos %lums de espera pela rede\n", static_cast<unsigned long>(millis()),
+                 bench ? "modo bancada" : "github", static_cast<unsigned long>(millis() - waitStart));
+
+   if (!ota.run(url)) {
+      // The image was NOT installed. Clear the OTA marker so the NEXT boot is classified normally
+      // (otherwise every following boot would report "Atualizacao OTA"), and remember the failure so
+      // this boot's notice tells the truth instead of implying an update happened.
+      otaFailedThisBoot = true;
+      persisted.pendingBootReason = BOOT_REASON_NONE;
+      saveState();
+
+      Serial.println("OTA: instalacao falhou; a imagem atual continua valendo e o boot prossegue.");
+      return;
+   }
+
+   // Mark THIS reboot as the OTA one so the boot notice reports "Atualizacao OTA" and not "/reboot".
+   persisted.pendingBootReason = BOOT_REASON_OTA;
+   saveState();
+
+   Serial.println("OTA: imagem instalada; reiniciando.");
+   delay(200);
+   ESP.restart();
+}
+
+
 } // namespace
 
 void setup() {
@@ -1498,6 +1605,11 @@ void setup() {
    // Connectivity starts only after the state image is loaded (a future OTA boot depends on that
    // order) and before the acquisition: from here on update() is called on every loop.
    wifi.begin();
+
+   // A pending /ota runs HERE: after wifi.begin() and before telegram.begin()/telemetry.begin(), so the
+   // OTA client is the first TLS client of the boot (cleanest heap). Failure never blocks the boot.
+   runPendingOtaIfRequested();
+
    telemetry.begin();
 
    // Telegram (Etapa 10): the persisted update_id + 1 is restored so a command already processed
