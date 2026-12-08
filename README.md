@@ -22,8 +22,8 @@ O projeto original permanece como referencia e nao deve ser editado por esta mig
   carimbos de uma sessao anterior sao rebaixados no boot (`include/session_lifecycle.h`) e a primeira
   referencia de relogio resolve a fila (a partir de `tbLogHead`) e os carimbos desta sessao, uma unica
   vez. `millis()` nunca vira epoch e um epoch nunca e inventado. **Validado em placa em 2026-12-08**
-  (rebaixamento, sincronizacao e ordem - ver `docs/TRACEABILITY.md`); NTP real depende do Wi-Fi da
-  Etapa 8.
+  (rebaixamento, sincronizacao e ordem, inclusive a conversao dos registros pre-sync exata ao
+  milissegundo - ver `docs/TRACEABILITY.md`); NTP real depende do Wi-Fi da Etapa 8.
 - Firmware funcional ainda nao portado: nao ha Wi-Fi, MQTT, Telegram nem OTA.
   `src/main.cpp` e, nesta etapa, um alvo de bancada que persiste cada transicao confirmada e mostra a
   classificacao (`TsKind`) e a ordem dos instantes que serao publicados.
@@ -144,12 +144,14 @@ O seed nao altera o `TimeSource`: ele apenas torna `time()` valido, entao `updat
 caminho de um sync real (e o banner imprime uma linha `BENCH`). Roteiro para fechar o ultimo item do
 aceite - a conversao dos registros **desta** sessao:
 
-1. grave com os dois valores acima (`pio run -t upload --upload-port COMx`);
-2. nos primeiros 20 s provoque uma mudanca real em GPIO25/26/32/33: o evento entra em `pending.bin`
-   como `kind=SessionMillis ts=sem-epoch(millis=...)`;
-3. aos 20 s a serial mostra `RELOGIO: sincronizado via semeacao de bancada` e
+1. grave com os dois valores acima (`pio run -t upload --upload-port COMx`); o atraso pode ser maior
+   (120 s dao folga para a acao manual) - a janela conta a partir do boot;
+2. antes do seed, provoque uma mudanca real em GPIO25/26/32/33 (jumper do GPIO25 ao 3V3 e depois
+   solte): cada transicao entra em `pending.bin` como `kind=SessionMillis ts=sem-epoch(millis=...)`;
+3. no instante do seed a serial mostra `RELOGIO: sincronizado via semeacao de bancada` e
    `HISTORICO: timestamps de sessao convertidos para Epoch`;
-4. o dump seguinte deve mostrar o mesmo registro como `kind=Epoch ts=<epoch em ms>` com `ordem=ok`;
+4. o dump seguinte mostra os mesmos registros como `kind=Epoch ts=<epoch em ms>` com `ordem=ok`; a
+   conversao tem de bater ao milissegundo com `epoch - (millisNoSync - millisDoEvento) / 1000`;
 5. volte os dois valores para **0**, grave de novo e confirme que o banner nao tem linha `BENCH`.
 
 ## Particoes

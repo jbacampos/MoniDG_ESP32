@@ -265,9 +265,41 @@ enquanto a listagem e limitada a 16 registros para nao inundar a serial com uma 
 | Ordem | `fora-de-ordem=0` em todos os dumps de historico |
 | `Epoch` sobrevive ao reboot | `tg.timestamp kind=Epoch value=1765199979.347` atravessou o reboot sem ser rebaixado nem reconvertido (a resolucao ja em `Epoch` e no-op) |
 
-Terceiro ensaio (seed com 60 s de atraso): as quatro entradas ficaram estaveis em `0000` durante toda a
-janela, sem transicao confirmada, portanto nao havia registro desta sessao para converter - a fila
-continuou com o registro `LostSession` e `alive.timestamp` (rebaixado) nao foi resolvido.
+Quarto ensaio (seed com 120 s de atraso) - **fecha o ultimo item do aceite**: com o jumper de GPIO25 em
+3,3 V durante ~3 s dentro da janela, as duas transicoes confirmadas entraram na fila como
+`SessionMillis` e a sincronizacao as converteu para `Epoch`, exatamente ao milissegundo:
+
+```text
+[ 17396] Transicao confirmada: rede=1 alim_rede=0 offgrid=0 gerador=0
+[ 17848] pos-transicao: FS total=917504 used=16384 livre=901120 | pending.bin=36 B (2 reg) | head=0 | gaps=0
+[ 20358] Transicao confirmada: rede=0 alim_rede=0 offgrid=0 gerador=0
+[ 20437] pos-transicao: FS total=917504 used=16384 livre=901120 | pending.bin=52 B (3 reg) | head=0 | gaps=0
+[120652] BENCH: relogio semeado em 08/12/2025 10:20 (epoch=1765200000) ok=1 - NAO e sincronizacao NTP
+[120652] RELOGIO: sincronizado via semeacao de bancada - 08/12/2025 10:20 (epoch=1765200000.000)
+[120712] HISTORICO: timestamps de sessao convertidos para Epoch (head=0)
+[120784] ESTADO: alive.timestamp kind=Epoch value=1765199899.706 | tg.timestamp kind=Epoch value=1765199979.347
+[120810] pos-sincronizacao: hist[0] kind=LostSession ts=sem-epoch(millis=5801) rede=0 alimRede=0 offgrid=0 gerador=0 reboot=0 ordem=n/a
+[120834] pos-sincronizacao: hist[1] kind=Epoch ts=1765199896744 rede=1 alimRede=0 offgrid=0 gerador=0 reboot=0 ordem=ok
+[120847] pos-sincronizacao: hist[2] kind=Epoch ts=1765199899706 rede=0 alimRede=0 offgrid=0 gerador=0 reboot=0 ordem=ok
+[120847] pos-sincronizacao: hist total=3 | head=0 | impressos=3 | fora-de-ordem=0
+```
+
+Aritmetica conferida contra a referencia: `1765200000 - (120652-17396)/1000 = 1765199896,744` e
+`1765200000 - (120652-20358)/1000 = 1765199899,706` - os dois `ts` publicados batem com o instante
+original ao milissegundo (`subsecond` 744 e 706 = 1000 - resto), em ordem crescente, e o registro
+`LostSession` da sessao anterior fica fora da conversao e da ordenacao. `alive.timestamp` acompanha a
+ultima transicao (a mesma regra do `persistTransition`).
+
+Devolvido o build de producao (`BENCH_EPOCH_SEED_* = 0`), o MESMO arquivo, num unico dump, mostra as
+tres combinacoes convivendo corretamente - `LostSession` intocado e os dois `Epoch` preservados pelo
+reboot:
+
+```text
+[  1341] boot: hist[0] kind=LostSession ts=sem-epoch(millis=5801) rede=0 alimRede=0 offgrid=0 gerador=0 reboot=0 ordem=n/a
+[  1371] boot: hist[1] kind=Epoch ts=1765199896744 rede=1 alimRede=0 offgrid=0 gerador=0 reboot=0 ordem=ok
+[  1400] boot: hist[2] kind=Epoch ts=1765199899706 rede=0 alimRede=0 offgrid=0 gerador=0 reboot=0 ordem=ok
+[  1401] boot: hist total=3 | head=0 | impressos=3 | fora-de-ordem=0
+```
 
 O caminho pos-sincronizacao foi exercitado na bancada sem Wi-Fi com `BENCH_EPOCH_SEED_S=1765200000` e
 `BENCH_EPOCH_SEED_DELAY_MS=20000` (ambos revertidos para **0** antes da gravacao final):
@@ -299,10 +331,10 @@ STATE: timestamps persistidos rebaixados para LostSession.
 - Sem Wi-Fi (Etapa 8) nao existe NTP real. O seed de bancada nao toca o `TimeSource`: ele apenas torna
   `time()` valido, de modo que `update()` percorre o mesmo caminho de um sync SNTP. `BENCH_EPOCH_SEED_S`
   deve permanecer 0 em qualquer gravacao de campo (o banner imprime uma linha `BENCH` quando nao esta).
-- A conversao dos registros **desta** sessao (`resolveSessionTimestamps`) exige um evento confirmado
-  antes da sincronizacao. No ensaio automatico a fila estava vazia nesse intervalo; o caminho fica
-  coberto com o seed atrasado mais uma mudanca real em GPIO25/26/32/33 (procedimento no README). A
-  exatidao da conversao em si e coberta pelo harness (`testTimestamps`, faixa de 5 s ao milissegundo).
+- A conversao dos registros **desta** sessao (`resolveSessionTimestamps`) esta coberta nos dois lados:
+  harness (`testTimestamps`, faixa de 5 s ao milissegundo) e bancada (quarto ensaio acima, com transicao
+  real antes do sync). O que continua exigindo operador e o proprio ensaio do seed: sem uma mudanca real
+  de entrada nao existe registro desta sessao para converter.
 - Continuam pendentes da Etapa 6: queda de energia durante `append`/rename, falta de espaco,
   `state.bin` de tamanho desconhecido, migracao de formato e o ensaio real de OTA/rollback.
 
