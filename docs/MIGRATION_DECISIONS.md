@@ -218,3 +218,29 @@ nenhuma delas altera as regras funcionais invariaveis deste projeto.
 - **Estado**: publicacao real verificada (13 registros em ordem com o ThingsBoard ativo) e comportamento
   com o broker indisponivel verificado (nenhuma perda de fila, aquisicao seguindo, NTP independente).
 
+
+## Etapa 10 — Telegram e comandos
+
+- **TLS sem relaxar**: `WiFiClientSecure` + `setCACert(TELEGRAM_CA)` com a GoDaddy Root CA G2
+  (`include/telegram_ca.h`, copiada identica do MoniRes). O `setInsecure()` da origem foi **substituido**,
+  nao mantido — item 1 das decisoes.
+- `include/telegram.h` e `include/tg_updates.h` sao copias **identicas**; as adaptacoes ficaram todas em
+  `src/telegram.cpp` e sao de plataforma (timeout em segundos, sem BearSSL/stack thunk, `lastError()`,
+  `hostByName` sem timeout). Nenhuma regra de autorizacao, retentativa ou limite por etapa foi alterada.
+- **Autorizacao por chat** continua em `Telegram::processUpdates()` (comparacao com
+  `ACTIVE_TELEGRAM_CHAT_ID`); nenhum outro ponto decide autorizacao. Com credencial placeholder o bot
+  **nao e consultado** (`telegramCredentialsPending()` barra em `setup()` e em `handleTelegramCommands`).
+- **Gate de fase travada** preservado: uma sequencia de notificacao em andamento nao pode bloquear o
+  `getUpdates()`; se uma fase nao avanca por `TELEGRAM_PHASE_STUCK_MS`, os comandos sao liberados.
+- **`/reboot`** persiste `tgUpdateOffset` antes de reiniciar (o comando nunca repete). **`/s`** responde
+  em modo silencioso com `buildStatusMessage()` (fonte unica do estado + versao + uptime) e **nao**
+  persiste nada. **`/ota`** apenas responde que o canal entra na Etapa 12 — nada e persistido nem
+  reiniciado, porque uma OTA sem `ota.checkVersion`/`runPendingOtaIfRequested` poria a imagem em risco.
+- **Custo medido**: `getUpdates` e chamado com `allowReuse=false` (como na origem), portanto cada poll
+  paga um handshake TLS (~2,3 s) a cada 20 s; o pior ciclo medido (ThingsBoard + Telegram) deu **5798 ms**
+  de intervalo entre amostras. Mantido por fidelidade, visivel no diagnostico `LOOP`.
+- Harness: 519 verificacoes (a suite `testGetUpdatesParsing()` finalmente compila e roda no host, porque
+  o ArduinoJson passou a ser dependencia do projeto).
+- Pendente: ensaio de `/reboot` e de chat nao autorizado ao vivo; `/s` nao persiste offset (so os
+  comandos que podem reiniciar) e um reboot imediato depois dele pode reentregar o ultimo update.
+

@@ -13,7 +13,9 @@
 #include "input_monitor.h"
 #include "session_lifecycle.h"
 #include "state_store.h"
+#include "status_msg.h"
 #include "tb_queue.h"
+#include "telegram.h"
 #include "telemetry.h"
 #include "time_source.h"
 #include "types.h"
@@ -60,6 +62,7 @@ StateStore stateStore;
 TbQueue tbQueue;
 WiFiManager wifi;
 Telemetry telemetry;
+Telegram telegram;
 
 PersistedState persisted{};
 
@@ -78,6 +81,16 @@ PowerState redeFailState{};
 // Diagnostic evidence for the "network never stops the acquisition" acceptance: the largest interval
 // ever observed between two samples of the 100 ms loop.
 uint32_t maxSampleGap = 0;
+
+// RAM only: the Telegram phase being watched and the instant it was first seen, used by
+// handleTelegramCommands() to keep a wedged phase from blocking getUpdates() forever.
+uint8_t tgWatchedPhase = TG_PHASE_NONE;
+uint32_t tgWatchedSince = 0;
+bool tgStuckReported = false;
+bool tgPhaseStuck = false; // diagnostic mirror of the last evaluation
+
+// Diagnostic-only: defined below, used by the command gate.
+const char *phaseName(uint8_t phase);
 // True when state.bin was loaded, i.e. the persisted stamps belong to a PREVIOUS session and must
 // be demoted before anything can try to resolve them.
 bool haveState = false;
@@ -800,6 +813,104 @@ void applyEnvironmentTag() {
    writeEnvTag(ACTIVE_ENV_TAG);
 }
 
+const char *phaseName(uint8_t phase) {
+   switch (phase) {
+   case TG_PHASE_NONE:
+      return "none";
+   case TG_PHASE_DEL_OLD:
+      return "del_old";
+   case TG_PHASE_SEND_FALL:
+      return "send_fall";
+   case TG_PHASE_TEXT_FALL:
+      return "text_fall";
+   case TG_PHASE_SEND_RET:
+      return "send_ret";
+   case TG_PHASE_TEXT_RET:
+      return "text_ret";
+   default:
+      return "?";
+   }
+}
+
+// Polls getUpdates() and serves the authorised commands (/reboot, /ota, /s).
+//
+// The Telegram username/chat authorisation itself lives in Telegram::processUpdates(): any chat that
+// is not the configured one is ignored. Nothing here decides authorisation.
+void handleTelegramCommands(uint32_t now) {
+   // Without a real (non-placeholder) bot token/chat the module never opens a session: refusing
+   // explicitly keeps the failure obvious instead of looking like a network problem.
+   if (telegramCredentialsPending()) {
+      return;
+   }
+
+   // While a notification sequence is in flight (tgPending with an active phase), its phases must run
+   // back to back: polling getUpdates() here would insert a full HTTPS round-trip between every step.
+   // A phase that does not move for TELEGRAM_PHASE_STUCK_MS stops blocking the poll, because a wedged
+   // phase used to make /reboot and /ota unreachable while ThingsBoard kept working.
+   if (persisted.tgPhase != tgWatchedPhase) {
+      tgWatchedPhase = persisted.tgPhase;
+      tgWatchedSince = now;
+      tgStuckReported = false;
+   }
+
+   const bool activePhase = (persisted.tgPhase != TG_PHASE_NONE);
+   const uint32_t phaseAge = static_cast<uint32_t>(now - tgWatchedSince);
+   const bool stuck = activePhase && phaseAge >= TELEGRAM_PHASE_STUCK_MS;
+
+   tgPhaseStuck = stuck;
+
+   if (stuck && !tgStuckReported) {
+      tgStuckReported = true;
+      Serial.printf("[%lu] TG: fase %s sem progresso ha %lums; comandos liberados\n", static_cast<unsigned long>(now),
+                    phaseName(persisted.tgPhase), static_cast<unsigned long>(phaseAge));
+   }
+
+   const bool notifying = persisted.tgPending && activePhase && !stuck;
+
+   if (!notifying) {
+      telegram.update(now);
+   }
+
+   // Etapa 12 owns the update channel (/ota). Until then the command is answered explicitly and
+   // NOTHING is persisted or restarted - a half-implemented OTA would risk the running image.
+   if (telegram.commandOtaRequested()) {
+      Serial.println("Comando /ota recebido (canal de atualizacao entra na Etapa 12).");
+      telegram.sendText("Comando /ota recebido, mas o canal de atualizacao ainda nao foi portado (Etapa 12). Nada foi alterado.");
+   }
+
+   if (telegram.commandRebootRequested()) {
+      Serial.println("Comando /reboot recebido.");
+
+      // Persist the Telegram offset BEFORE the reboot, otherwise the same update is delivered again on
+      // the next boot and the command loops forever.
+      persisted.tgUpdateOffset = telegram.updateOffset();
+      saveState();
+
+      telegram.sendText("Comando /reboot recebido. Reiniciando.");
+      delay(100);
+      ESP.restart();
+   }
+
+   if (telegram.commandStatusRequested()) {
+      Serial.println("Comando /s recebido.");
+
+      // Read-only diagnostic reply. The four states come from the SAME source used by the monitoring
+      // (InputGroup::state() -> PowerState), the version from FIRMWARE_VERSION and the uptime from
+      // millis() (monotonic). Nothing is persisted, the device is not reset and no external service is
+      // needed. Posted silently, like the LED state line.
+      char message[512];
+      buildStatusMessage(inputs.state(), FIRMWARE_VERSION, millis(), message, sizeof(message));
+
+      int32_t messageId = 0;
+
+      const bool ok = telegram.sendText(String(message), messageId, true);
+
+      Serial.printf("[%lu] TG: status /s enviado resultado=%s id=%ld\n", static_cast<unsigned long>(millis()), ok ? "OK" : "FALHA",
+                    static_cast<long>(messageId));
+   }
+}
+
+
 
 } // namespace
 
@@ -856,6 +967,15 @@ void setup() {
    // order) and before the acquisition: from here on update() is called on every loop.
    wifi.begin();
    telemetry.begin();
+
+   // Telegram (Etapa 10): the persisted update_id + 1 is restored so a command already processed
+   // before a reboot is not executed again. With a placeholder credential the bot is never polled.
+   if (telegramCredentialsPending()) {
+      Serial.printf("TG: credencial pendente em %s (ambiente %s) - bot nao sera consultado\n", activeSecretsFileName(),
+                    TEST_MODE ? "TESTE" : "PRODUCAO");
+   } else {
+      telegram.begin(persisted.tgUpdateOffset);
+   }
 
    inputs.begin();
 
@@ -974,6 +1094,10 @@ void loop() {
    const uint32_t aliveEpoch = timeSource.synced() ? timeSource.now().value : 0;
    telemetry.publishHeartbeat(now, aliveEpoch);
    updateAlive(now);
+
+   // Etapa 10: command polling. Non-blocking and internally rate-limited; it is the LAST thing in the
+   // loop so nothing it does can delay the sampling above.
+   handleTelegramCommands(now);
 
    if (static_cast<uint32_t>(now - lastDiag) >= STORAGE_DIAG_MS) {
       lastDiag = now;

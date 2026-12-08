@@ -33,7 +33,11 @@ O projeto original permanece como referencia e nao deve ser editado por esta mig
   fence de ambiente (`/env.tag`) e at-least-once do `tbLogHead`. **Validado em placa em 2026-12-08**:
   13 registros publicados em ordem com o broker ativo e nenhuma perda de fila com o broker fora.
   Firmware em 61,6% do slot de 1,5 MiB.
-- Firmware funcional ainda nao portado: Telegram (Etapas 10/11) e OTA (Etapa 12).
+- Etapa 10: Telegram (HTTPS com a CA da GoDaddy, **sem `setInsecure()`**) e comandos `/reboot`, `/s` e
+  `/ota` (este responde que o canal entra na Etapa 12). Autorizacao por chat e gate de fase travada
+  preservados. **Validado em placa em 2026-12-08**: dois `/s` reais no chat de teste, com o offset
+  avancando e sem repeticao (`offset_before == offset_after`, `received=0`).
+- Firmware funcional ainda nao portado: mensagens visuais/stickers (Etapa 11) e OTA (Etapa 12).
   `src/main.cpp` continua sendo um alvo de bancada, mas ja com a cadeia completa de dados.
 - Nenhuma credencial real deve ser copiada para este projeto ou versionada - ver "Credenciais".
 
@@ -195,6 +199,21 @@ aceite - a conversao dos registros **desta** sessao:
   `LOOP: maior intervalo entre amostras` imprime esse bloqueio em todo log, e a amostragem acontece
   antes de qualquer chamada de rede.
 
+## Telegram (Etapa 10)
+
+- Bot consultado direto em `api.telegram.org` por HTTPS, com a **CA da GoDaddy Root G2**
+  (`include/telegram_ca.h`) e validacao de hostname — **sem `setInsecure()`**.
+- Somente os chats de `credentials.h` executam comandos e recebem respostas; qualquer outro chat e
+  ignorado. A autorizacao fica em um unico ponto (`Telegram::processUpdates`).
+- `getUpdates` e consultado no maximo a cada `TELEGRAM_GETUPDATES_INTERVAL_MS` (20 s) e o `update_id`
+  processado e restaurado do `state.bin`, para um comando nao repetir depois de um reboot.
+- Comandos: **`/s`** (status silencioso: versao, uptime, 4 estados), **`/reboot`** (persiste o offset,
+  responde e reinicia), **`/ota`** (responde que o canal de atualizacao entra na Etapa 12 — nada e
+  alterado).
+- Uma sequencia de notificacao em andamento nao bloqueia o poll: se uma fase nao avanca por
+  `TELEGRAM_PHASE_STUCK_MS`, os comandos sao liberados.
+- Custo: cada `getUpdates` fecha a conexao TLS (como na origem), ~2,3 s por poll.
+
 ## Particoes
 
 `partitions.csv` (4 MiB, aprovada em `docs/HARDWARE_OTA_DECISIONS.md`): NVS 20 KiB, otadata 8 KiB,
@@ -233,7 +252,17 @@ g++ -std=c++1z -Wall -Wextra -Iinclude test/host/test_logic.cpp -o test/host/tes
 .\test\host\test_logic.exe
 ```
 
-Resultado atual: **493 verificacoes, 0 falhas** (475 das etapas anteriores + 18 da suite
-`testResetCauseMapping()` da Etapa 9). A suite de dimensionamento de `getUpdates()` e
+Resultado atual: **519 verificacoes, 0 falhas** (493 anteriores + 26 da suite `testGetUpdatesParsing()`,
+que so compila quando `ArduinoJson` esta no include path - agora ha `lib_deps` para isso). Comando:
+
+```powershell
+$env:PATH = "$env:USERPROFILE\.platformio\packages\toolchain-gccmingw32\bin;" + $env:PATH
+g++ -std=c++1z -Wall -Wextra -Iinclude -I"D:\PlatformIO\workspace\libdeps\esp32dev\ArduinoJson\src" `
+    test/host/test_logic.cpp -o test/host/test_logic.exe
+.\test\host\test_logic.exe
+```
+
+Ajuste o caminho do ArduinoJson conforme o `PLATFORMIO_WORKSPACE_DIR` da maquina (neste ambiente o build
+fica em `D:\PlatformIO\workspace`). A suite de dimensionamento de
 compilada apenas quando `ArduinoJson` esta disponivel no include path do host (`-I<arduinojson>/src`).
 Consulte `docs/TRACEABILITY.md` para hashes, escopo e pendencias.

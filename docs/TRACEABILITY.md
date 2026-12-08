@@ -485,6 +485,72 @@ perda de monitoramento dos GPIOs.
   registrada em `MIGRATION_DECISIONS.md`).
 
 
+## Etapa 10 - Telegram e comandos
+
+Escopo do plano: adaptar o cliente HTTPS/TLS sem relaxar validacao de certificado e hostname, preservar
+autorizacao por chat, polling, tratamento de erros, backoff, limites por etapa e a liberacao dos
+comandos quando uma operacao trava; testar `/reboot`, `/ota` e `/s`, incluindo a persistencia do offset
+quando o comando pode reiniciar.
+
+### Arquivos
+
+| Arquivo | Origem | Situacao |
+|---|---|---|
+| `include/telegram.h` | `Monitora_DG` | **identico** (`290FA66921E9BB655583759B07069618BE24E81DE4DF49B3A51FE46AB9BC2740`) |
+| `src/telegram.cpp` | `Monitora_DG` | adaptado (6 deltas, todos de plataforma) |
+| `include/telegram_ca.h` | `MoniRes_ESP32` | **identico** (`AC36E1CF96BC31D376EFB31ADC844B4B2B6C30966F7AD3676DDD3DAC2E6510C6`) - GoDaddy Root CA G2 |
+| `include/tg_updates.h` | `Monitora_DG` | **identico** (`A9DA4493E811A0B449B500D46936BA972F0942DCB1F6C7C2E34D256BEAEF5373`) |
+| `src/main.cpp` | adaptado | `telegram.begin(persisted.tgUpdateOffset)`, `handleTelegramCommands()` com gate de fase travada, gate de credencial e `/s` |
+| `include/config.h` | novo conteudo | constantes do Telegram (poll, getUpdates, timeouts, backoff, limites, fase travada) |
+| `platformio.ini` | novo conteudo | `bblanchon/ArduinoJson@^6.21.5` |
+| `test/host/test_logic.cpp` | - | `testGetUpdatesParsing()` passou a ser COMPILADA e executada (493 -> 519) |
+
+### Deltas registrados
+
+1. `#include <ESP8266WiFi.h>` -> `#include <WiFi.h>`; `heap_diag.h` removido.
+2. `client->setInsecure()` -> `client->setCACert(TELEGRAM_CA)` (GoDaddy Root CA G2): a decisao 1 herdada
+   e cumprida - certificado, hostname e SNI sempre validados.
+3. `setTimeout(TELEGRAM_RESPONSE_TIMEOUT_MS)` -> `setTimeout(2)`: no core ESP32 o timeout e em SEGUNDOS
+   (no ESP8266 era ms); o deadline da resposta continua sendo o do laco de leitura (6000 ms).
+4. `setBufferSizes(4096, 512)` **removido**: chamada BearSSL, nao existe no ESP32.
+5. `stackThunkDiag()` (2 chamadas) e `getMaxFreeBlockSize()`/`getHeapFragmentation()` removidos
+   (decisao 5: heap por free/min-free); `getLastSSLError()` -> `lastError()`;
+   `WiFi.hostByName(host, ip, timeout)` -> `hostByName(host, ip)` (o core ESP32 nao aceita timeout).
+6. `/ota`: o comando e reconhecido e responde **explicitamente** que o canal de atualizacao entra na
+   Etapa 12, sem persistir nada e sem reiniciar. Uma OTA pela metade colocaria a imagem em risco; o
+   caminho real (checkVersion + runPendingOtaIfRequested) depende do modulo `ota` da Etapa 12.
+
+### Build
+
+| Item | Valor |
+|---|---|
+| `pio run` | **SUCCESS**, zero warnings |
+| Flash | **993.949 B de 1.572.864 B (63,2% do slot)** |
+| RAM | **48.440 B de 327.680 B (14,8%)** |
+| Harness host | **519 verificacoes, 0 falhas** (493 + 26 da suite `getUpdates` que nunca havia rodado) |
+
+### Evidencia de bancada (2026-12-08)
+
+| Ensaio | Resultado |
+|---|---|
+| Handshake TLS com a CA do Telegram | `TG HTTP: getUpdates fim ok=1 http=200 duracao=2831ms`, `TG UPD JSON ... parse=OK`, `framed=1`, 23 bytes |
+| `/s` real no chat de teste (15:05 e 15:07) | resposta "MoniDG / Firmware: 1.6.1 / Uptime: 39m 29s / Energia: ..." e depois "41m 44s" com o estado das entradas atualizado (mensagem silenciosa) |
+| Offset avancado e sem repeticao | `TG UPD REQUEST offset=406423153` e `TG UPD RESULT received=0 processed=0 ... offset_before=406423153 offset_after=406423153` |
+| Credencial ausente | com placeholder o bot nunca e consultado (gate em `setup()` e em `handleTelegramCommands()`) |
+| Custo medido | cada `getUpdates` fecha a conexao (`allowReuse=false`, comportamento da origem): ~2,3 s por poll a cada 20 s; o diagnostico `LOOP` mostrou **5798 ms** no pior ciclo (TB + TG) |
+
+### Limitacoes registradas
+
+- **`/reboot` nao exercitado ao vivo.** O caminho e o da origem (persiste `tgUpdateOffset` antes de
+  reiniciar, para o comando nao repetir) e o codigo esta intacto, mas falta o ensaio.
+- **Chat nao autorizado nao exercitado ao vivo.** A comparacao de chat vive em
+  `Telegram::processUpdates()` e nao e testavel no host; o teste precisa de uma mensagem de outro chat.
+- `/s` **nao** persiste o offset (so `/reboot` e `/ota` fazem isso, como na origem): um reboot imediato
+  depois de um `/s` pode reentregar o ultimo update.
+- `/ota` responde "pendente da Etapa 12" (ver delta 6).
+- Visual/stickers/notificacoes continuam na Etapa 11.
+
+
 Convencao de fim de linha (importante para a verificacao por hash): os arquivos copiados da origem
 mantem **LF**, para que o SHA-256 continue comparavel ao `Monitora_DG`; os arquivos criados nesta
 migracao (`include/config.h`, `src/main.cpp`, `src/input_monitor.*`, docs) usam CRLF. Converter um

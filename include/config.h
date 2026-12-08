@@ -157,3 +157,43 @@ constexpr char KEY_WIFI_RSSI[] = "wifi_rssi";
 // the human Portuguese text is only for Telegram/Serial). Published only with the mandatory boot
 // snapshot; ordinary transitions never carry it.
 constexpr char KEY_REBOOT_REASON[] = "reboot_reason";
+
+// -----------------------------------------------------------------------------
+// Telegram (Etapa 10) - valores identicos aos da origem
+//
+// O bot e consultado diretamente pelo ESP32 (HTTPS com a CA em include/telegram_ca.h). Somente o(s)
+// chat(s) de credentials.h executam comandos e recebem respostas; qualquer outro chat e ignorado.
+// -----------------------------------------------------------------------------
+
+constexpr uint32_t TELEGRAM_POLL_MS = 2000;
+
+// Comandos administrativos (/reboot, /ota, /s) nao precisam de resposta rapida: getUpdates() e
+// consultado no maximo uma vez a cada TELEGRAM_GETUPDATES_INTERVAL_MS, contado do FIM da chamada
+// anterior.
+constexpr uint32_t TELEGRAM_GETUPDATES_INTERVAL_MS = 20000UL;
+
+constexpr uint32_t TELEGRAM_CONNECT_TIMEOUT_MS = 1500;
+
+// Deadline para ler uma resposta HTTP inteira. Em campo, respostas do Telegram chegaram ate ~6 s
+// depois do pedido. Mantido em 6000 ms de proposito: nao voltar para 1500 ms.
+constexpr uint32_t TELEGRAM_RESPONSE_TIMEOUT_MS = 6000UL;
+
+// Espacamento minimo entre o FIM de uma requisicao e o INICIO da proxima quando a conexao TLS
+// persistente vai ser REUSADA. Aplicado apenas no reuso: conexao nova nunca e atrasada. 0 desliga.
+constexpr uint32_t TELEGRAM_REUSE_MIN_GAP_MS = 700;
+
+// Politica de retentativa: 3 s -> 6 s -> 12 s -> 24 s -> 48 s -> 60 s (teto), por etapa, para nao
+// transformar um erro transitorio em 429 (limite de 20 mensagens/minuto em grupo).
+constexpr uint32_t TELEGRAM_RETRY_BACKOFF_MIN_MS = 3000UL;
+constexpr uint32_t TELEGRAM_RETRY_BACKOFF_MAX_MS = 60000UL;
+
+// O `parameters.retry_after` (429) do Telegram e respeitado, mas limitado para um valor absurdo nao
+// estacionar o notificador por horas.
+constexpr uint32_t TELEGRAM_RETRY_AFTER_MAX_S = 900UL;
+
+// Tentativas consecutivas da MESMA etapa antes de abandonar a sequencia.
+constexpr uint16_t TELEGRAM_MAX_STEP_ATTEMPTS = 20;
+
+// Rede de seguranca do poll de comandos: uma fase parada por muito tempo deixa de bloquear
+// getUpdates().
+constexpr uint32_t TELEGRAM_PHASE_STUCK_MS = 120000UL;
