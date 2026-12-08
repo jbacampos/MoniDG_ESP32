@@ -55,14 +55,51 @@ pio run -t uploadfs --upload-port COM8
 - Se aparecer `Could not open COM8 ... PermissionError(13, 'Acesso negado')`, ha um monitor serial
   aberto segurando a porta (monitor do VS Code/PlatformIO); feche-o e repita.
 - Boot correto depois do `uploadfs` (ESP32-D0WDQ6, 2026-12-08):
-  `[483] boot: FS total=917504 used=16384 livre=901120 | pending=0 reg | head=0 | gaps=0`.
-- As linhas `[E][vfs_api.cpp:105] open(): /littlefs/... does not exist, no permits for creation` vem
-  do proprio core ESP32 (`exists()`/`open()` em arquivo que ainda nao existe). Sao ruido de log, nao
-  falha: `state.bin` e criado no primeiro boot e `pending.bin` no primeiro `append`.
+  `boot: FS total=917504 used=16384 livre=901120 | pending.bin=4 B (0 reg) | head=0 | gaps=0`
+  (o arquivo tem 4 B = header `RDG2`; `used` fica em 16384 por ser alocado em blocos de 4 KiB).
+- Linhas `[E][vfs_api.cpp]` no boot: restam apenas duas, `remove(): /state.tmp does not exists` e
+  `remove(): /pending.tmp does not exists` - a limpeza de arquivo orfao quando nao ha nenhum, ou seja,
+  o caso normal. Nao ha como silencia-las pelo firmware: o `log_e` do core Arduino 2.0.17 usa
+  `log_printf` e nao passa por `esp_log_level_set`. As mensagens sobre `pending.bin` que apareciam no
+  primeiro ensaio foram eliminadas (o arquivo passa a ser criado no boot).
 - `PLATFORMIO_WORKSPACE_DIR=D:\PlatformIO\workspace` manda o build para
   `D:\PlatformIO\workspace\build\<env>`, e `MoniRes_ESP32` usa o mesmo `[env:esp32dev]`. O PlatformIO
   limpa o diretorio quando o `project.checksum` muda, mas nao alterne `-t upload` entre os dois
   projetos sem conferir qual `firmware.bin`/`littlefs.bin` sera gravado.
+
+## Banner de boot
+
+Toda inicializacao imprime a identidade da imagem em execucao antes de qualquer outra coisa, para que
+um log de bancada possa ser ligado ao binario exato que o produziu (o MD5 muda com qualquer byte):
+
+```text
+==================================================================
+ MoniDG_ESP32 - Etapa 6 - persistencia (state.bin + pending.bin)
+ fw=1.6.1 dev=DG-01 plataforma=ESP32 build=Dec  8 2026 09:31:10
+==================================================================
+CHIP  : ESP32-D0WDQ6 rev 1 | 2 nucleos @ 240 MHz
+FLASH : 8192 KiB | sketch 434064 B
+SLOT  : app0 @0x010000 (1536 KiB, subtipo 0x10) | livre no slot 1138800 B
+MD5   : 51c3269b304da22c5c70c70b2d24edf4
+CORE  : Arduino 2.0.17 | ESP-IDF v4.4.7-dirty
+MAC   : 24:62:AB:F0:71:B4
+BOOT  : POWERON (1)
+HEAP  : livre 341752 B | min 332032 B | total 366888 B
+GPIO  : redeDisp=25 alimRede=26 offgrid=32 gerador=33 | active-high | inv=0000
+TEMPO : amostra 100 ms | debounce 150 ms | estabilizacao 400..1000 ms
+==================================================================
+RELOGIO: sem NTP - timestamps em millis desta sessao
+```
+
+- `FIRMWARE_VERSION`, `DEVICE_ID` e `FIRMWARE_STAGE` ficam em `include/config.h`; a decisao definitiva
+  de identidade e do `/ota` (nome do asset/repositorio) continua pendente
+  (`docs/MIGRATION_DECISIONS.md`, item 6).
+- O MAC sai na ordem do esptool/`WiFi.macAddress()`: o efuse guarda o valor little-endian, entao os
+  bytes sao emitidos do menos significativo para o mais significativo.
+- `FLASH` e o tamanho DETECTADO pelo chip (a unidade de bancada tem 8 MiB, embora a tabela aprovada
+  ocupe 4 MiB - ver `docs/HARDWARE_OTA_DECISIONS.md`).
+- `BOOT` traduz `esp_reset_reason()`; a classificacao completa (`ResetCause`/`BOOT_REASON_*`) chega
+  com as etapas 9/12.
 
 ## Particoes
 

@@ -58,10 +58,11 @@ bool StateStore::begin() {
       return false;
    }
 
-   // An orphan temp file must never prevent normal operation.
-   if (LittleFS.exists(STATE_TMP)) {
-      LittleFS.remove(STATE_TMP);
-   }
+   // An orphan temp file must never prevent normal operation. remove() is called unconditionally
+   // (a no-op when absent) instead of exists()+remove(): fewer flash probes, same effect. The ESP32
+   // VFS logs an E-level "does not exists" line for the absent case; it is the EXPECTED clean-boot
+   // message, not a failure (log_e in the Arduino core bypasses esp_log, so it cannot be filtered).
+   LittleFS.remove(STATE_TMP);
 
    return true;
 }

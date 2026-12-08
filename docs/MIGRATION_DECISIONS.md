@@ -135,3 +135,8 @@ nenhuma delas altera as regras funcionais invariaveis deste projeto.
   de tamanho desconhecido, migracao de formato) e o teste real de OTA/rollback. O upload do FS foi
   executado na placa real em 2026-12-08 e a montagem/persistencia foram confirmadas pela serial
   (ver `docs/TRACEABILITY.md`).
+- Bancada (2026-12-08): banner de boot com a identidade da imagem (`FIRMWARE_VERSION`, `DEVICE_ID`,
+  chip, slot OTA, MD5 do sketch, MAC, motivo do reset, heap, mapa de GPIOs e temporizacao) e
+  `pending.bin` criado com o header `RDG2` no boot, com o tamanho real do arquivo impresso no
+  diagnostico. Medido na unidade: **8 MiB de flash** (a tabela aprovada de 4 MiB permanece; a decisao
+  de usar o restante fica pendente). O mute do log `vfs` do core nao e possivel pelo firmware.

@@ -53,6 +53,23 @@ bool readMagic(File &file) {
    return readFormat(file) != PendingFormat::Unknown;
 }
 
+// Creates an empty queue file that already carries the format header. An absent file and a
+// header-only file mean exactly the same thing to every other method (0 records), so this keeps the
+// header write out of the first append path.
+bool createWithHeader() {
+   File file = LittleFS.open(PENDING_FILE, "w");
+
+   if (!file) {
+      return false;
+   }
+
+   const size_t header = file.write(reinterpret_cast<const uint8_t *>(&PENDING_MAGIC), sizeof(PENDING_MAGIC));
+   file.flush();
+   file.close();
+
+   return header == sizeof(PENDING_MAGIC);
+}
+
 // A record read from a RDG1/legacy file may carry garbage in the bytes that are now `subsecond`.
 void sanitizeSubsecond(PendingRecord &record) {
    if (record.timestamp.subsecond > 999) {
@@ -81,24 +98,27 @@ uint32_t TbQueue::count() const {
 }
 
 bool TbQueue::begin() {
-   // Never leave an orphan temp file behind.
-   if (LittleFS.exists(PENDING_TMP)) {
-      LittleFS.remove(PENDING_TMP);
-   }
+   // Never leave an orphan temp file behind. remove() is called unconditionally (a no-op when
+   // absent). The ESP32 VFS logs an E-level "does not exists" line for the absent case; it is the
+   // EXPECTED clean-boot message, not a failure.
+   LittleFS.remove(PENDING_TMP);
 
    File file = LittleFS.open(PENDING_FILE, "r");
 
    if (!file) {
-      return true;
+      // Fresh board: the queue is created now, with its header. A failure here (no room) is
+      // reported to the caller instead of leaving history silently unavailable.
+      return createWithHeader();
    }
 
    const size_t size = file.size();
 
    if (size < PENDING_HEADER_BYTES) {
-      // Empty or truncated below a whole header: nothing usable can be held.
+      // Empty or truncated below a whole header: nothing usable can be held, so it is replaced by
+      // an empty queue (same thing every other method sees, and the header is established here).
       file.close();
       LittleFS.remove(PENDING_FILE);
-      return true;
+      return createWithHeader();
    }
 
    const PendingFormat format = readFormat(file);

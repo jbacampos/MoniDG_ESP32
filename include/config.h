@@ -23,6 +23,18 @@ constexpr uint32_t INPUT_STABILIZE_MS = 400;
 constexpr uint32_t INPUT_STABILIZE_MAX_MS = INPUT_STABILIZE_MS + (4UL * INPUT_DEBOUNCE_MS);
 
 // -----------------------------------------------------------------------------
+// Identidade do firmware (banner de boot / diagnostico)
+//
+// A decisao definitiva de identidade e do /ota (nome do asset, repositorio) continua pendente em
+// docs/MIGRATION_DECISIONS.md (item 6). Estes valores alimentam o banner de boot e reproduzem a
+// identidade da origem, para que o log de bancada seja comparavel ao do ESP8266.
+// -----------------------------------------------------------------------------
+
+constexpr char FIRMWARE_VERSION[] = "1.6.1";
+constexpr char DEVICE_ID[] = "DG-01";
+constexpr char FIRMWARE_STAGE[] = "Etapa 6 - persistencia (state.bin + pending.bin)";
+
+// -----------------------------------------------------------------------------
 // Time source / NTP
 //
 // configTzTime() exists in the ESP32 core as well, so the ESP8266 call keeps its

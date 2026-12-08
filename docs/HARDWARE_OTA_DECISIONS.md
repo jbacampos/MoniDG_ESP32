@@ -13,6 +13,12 @@
 4 MiB. Esta e a placa informada pelo responsavel pelo projeto. A capacidade de flash deve ser
 confirmada na unidade fisica (marcacao do modulo/ensaio); clones DevKit podem variar.
 
+**Medido na unidade fisica (2026-12-08):** o esptool detectou **8 MiB** (`Manufacturer c8`,
+`Device 4017`) e o firmware reporta `FLASH : 8192 KiB`. A tabela aprovada de 4 MiB continua correta e
+integralmente utilizavel - ela ocupa a metade inferior do chip -, mas 4 MiB ficam reservados e sem uso.
+Aproveitar esse espaco (LittleFS maior, slots de app maiores ou uma particao de `coredump`) exige nova
+aprovacao de tabela e nao foi feito.
+
 Alimentar a placa pela entrada USB ou por uma fonte regulada adequada ao pino 5V/VIN conforme a
 revisao da placa. Todos os sinais externos devem compartilhar GND com o ESP32. GPIOs do ESP32 sao
 logica de 3,3 V e **nao toleram 5 V**: entradas de sensores/contatos de campo exigem interface
@@ -117,8 +123,9 @@ flash, tamanho do firmware e interface eletrica estarem verificados.
 
 ### Verificacao de bancada da particao de dados (2026-12-08)
 
-- Unidade fisica: ESP32-D0WDQ6 rev. v1.0, MAC `24:62:ab:f0:71:b4`, flash de 4 MiB informada pelo
-  esptool na COM8 - o item 1 das pendencias fica atendido para esta unidade.
+- Unidade fisica: ESP32-D0WDQ6 rev. v1.0, MAC `24:62:ab:f0:71:b4`, flash de **8 MiB** detectada pelo
+  esptool na COM8 (`Manufacturer c8`, `Device 4017`) - o item 1 das pendencias fica atendido para esta
+  unidade, com a observacao de que a tabela usa 4 MiB dos 8 MiB disponiveis.
 - `pio run -t upload`: 427.184 B em `0x10000` (slot `app0`), hash verificado.
 - `pio run -t uploadfs`: apagou e gravou `0x310000`-`0x3EFFFF` com 917.504 B (896 KiB), hash
   verificado - a regiao reservada pela tabela e realmente alcancavel pela gravacao.

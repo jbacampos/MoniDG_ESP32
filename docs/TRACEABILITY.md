@@ -146,7 +146,8 @@ Arquivos portados nesta etapa (`Monitora_DG` -> `MoniDG_ESP32`):
 ### Etapa 6 - evidencia de bancada: upload do filesystem (2026-12-08)
 
 Executado na unidade fisica pela COM8 (CH340); o esptool identificou ESP32-D0WDQ6 rev. v1.0,
-MAC `24:62:ab:f0:71:b4` e flash de 4 MiB.
+MAC `24:62:ab:f0:71:b4` e **flash de 8 MiB** (`Manufacturer c8`, `Device 4017`). A tabela aprovada de
+4 MiB continua valida e usa apenas a metade inferior do chip.
 
 | Acao | Resultado |
 |---|---|
@@ -163,6 +164,41 @@ automaticamente" transforma em aviso explicito em vez de perda silenciosa. **A p
 "upload do FS" esta encerrada**; continuam pendentes queda de energia durante `append`/rename, falta
 de espaco, `state.bin` de tamanho desconhecido, migracao de formato e o ensaio real de OTA/rollback.
 
-Observacao de log: as mensagens `[E][vfs_api.cpp:105] open(): /littlefs/... does not exist, no permits
-for creation` vem do core ESP32 2.0.17 quando `LittleFS.exists()`/`open()` consulta um arquivo ausente
-(`state.tmp`, `pending.tmp`, `pending.bin`). Sao cosmeticas e nao indicam falha de armazenamento.
+Observacao de log (estado apos os ajustes da secao seguinte): restam duas linhas
+`[E][vfs_api.cpp:182] remove(): /state.tmp (ou /pending.tmp) does not exists or is directory`, que sao
+a sonda de limpeza de arquivo orfao no caso normal (nao existe nada para remover). Nao sao
+silenciaveis pelo firmware: em `esp32-hal-log.h` do core 2.0.17 o `log_e` usa `log_printf` e nao
+passa por `esp_log_level_set` (verificado em bancada: o mute por tag nao tem efeito).
+
+### Etapa 6 - ajustes de bancada: banner de boot e pending.bin (2026-12-08)
+
+O primeiro ensaio em placa nao permitia responder duas perguntas: QUAL binario estava rodando e se a
+gravacao de `pending.bin` chegava mesmo ao flash. Ajustes (todos de diagnostico ou de higiene; nenhum
+altera o formato persistido):
+
+| Arquivo | Delta | Motivo |
+|---|---|---|
+| `include/config.h` | `FIRMWARE_VERSION`, `DEVICE_ID`, `FIRMWARE_STAGE` | identidade exibida no banner; a decisao definitiva de identidade/OTA (item 6) continua pendente |
+| `src/main.cpp` | `printBootBanner()`, `formatMac()`, `resetReasonText()`, `pendingFileBytes()` | banner de boot e tamanho real de `pending.bin` no diagnostico |
+| `src/state_store.cpp` | `exists()` + `remove()` -> `remove()` unico | uma sonda de flash em vez de duas; o efeito e identico |
+| `src/tb_queue.cpp` | idem e `createWithHeader()` quando `pending.bin` nao existe | a fila passa a existir no boot com o header `RDG2`; o primeiro `append()` deixa de ser o primeiro escritor do header |
+
+Semantica preservada: `pending.bin` continua `RDG2` + registros de 16 B, `state.bin` continua 764 B,
+sem CRC, sem slots A/B e sem formatacao automatica. Uma fila com apenas o header e equivalente a
+"sem arquivo" para todos os metodos (`count()` = 0, transformacoes sao no-op).
+
+Por que `used` do LittleFS nao ajuda: a alocacao e por blocos de 4 KiB, entao um append de 16 B deixa
+`usedBytes()` em 16384 enquanto o arquivo cresce de 4 para 20 para 36 B. Por isso o diagnostico passou
+a imprimir `pending.bin=<bytes> B (<n> reg)`.
+
+Evidencia em placa (2026-12-08):
+
+- `pending.bin=36 B (2 reg)` antes e depois de reflashes/resets -> o arquivo persiste e o append chega
+  ao flash.
+- Depois de `pio run -t uploadfs` (FS zerado): `pending.bin=4 B (0 reg)` -> o header foi criado no
+  boot, sem nenhuma linha de erro sobre `pending.bin`.
+- Banner com dados reais: `ESP32-D0WDQ6` rev 1, 2 nucleos a 240 MHz, `FLASH 8192 KiB` (o chip da
+  unidade tem 8 MiB, nao os 4 MiB pressupostos), slot `app0` @0x010000 (1536 KiB, subtipo 0x10),
+  Arduino 2.0.17 / ESP-IDF v4.4.7, MAC `24:62:AB:F0:71:B4`, `BOOT POWERON`, heap livre ~341 KB.
+- `E (212) esp_core_dump_flash: No core dump partition found!` aparece duas vezes em cada boot porque
+  a tabela aprovada nao tem particao de `coredump`. E informativo do ESP-IDF, nao erro do firmware.
