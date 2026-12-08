@@ -551,9 +551,18 @@ quando o comando pode reiniciar.
 - Visual/stickers/notificacoes continuam na Etapa 11.
 
 
-Convencao de fim de linha (importante para a verificacao por hash): os arquivos copiados da origem
-mantem **LF**, para que o SHA-256 continue comparavel ao `Monitora_DG`; os arquivos criados nesta
-migracao (`include/config.h`, `src/main.cpp`, `src/input_monitor.*`, docs) usam CRLF. Converter um
-arquivo copiado para CRLF muda todos os bytes e invalida a comparacao - aconteceu durante este ensaio
-e foi revertido: `types.h`, `tb_queue.h`, `time_source.h` e `state_store.h` voltaram a bater SHA-256
-com a origem.
+Convencao de fim de linha e verificacao por hash. Os arquivos criados nesta migracao
+(`include/config.h`, `src/main.cpp`, `src/input_monitor.*`, docs) usam CRLF; os arquivos **copiados** das
+origens mantem os bytes originais - e eles nao sao todos LF (`types.h`, `tb_queue.h`, `time_source.h` e
+`state_store.h` sao LF; `env_tag.h`, `status_msg.h`, `tg_updates.h`, `telegram_ca.h` e outros sao CRLF).
+
+**Descoberta da Etapa 10:** com `core.autocrlf=true` o Git convertia CRLF -> LF ao gravar o blob, entao
+sete copias cujo original e CRLF NAO batiam com a origem mesmo com o arquivo de trabalho identico. A
+correcao foi travar a conversao por caminho em `.gitattributes` (`-text` em cada arquivo copiado) e rodar
+`git add --renormalize include`.
+
+Verificacao correta (blob do repositorio vs bytes crus da origem, nunca o arquivo de trabalho):
+`git rev-parse :<arquivo>` e comparar com `git hash-object --no-filters <origem>/<arquivo>`. Resultado
+atual: **15 dos 16 arquivos copiados batem**; a unica excecao e `input_group.h`, que tem o delta
+documentado da Etapa 5 (`inputLogicalLevel()`). Os adaptados (`src/state_store.cpp`, `src/tb_queue.cpp`,
+`src/time_source.cpp`, `src/telegram.cpp`) divergem de proposito e tem os deltas listados por etapa.

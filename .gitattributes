@@ -1,0 +1,26 @@
+# Arquivos COPIADOS das origens (Monitora_DG / MoniRes_ESP32) nao podem ser normalizados pelo Git.
+#
+# Motivo: a rastreabilidade compara o SHA-256 do arquivo copiado com o da origem
+# (ver docs/TRACEABILITY.md). Com core.autocrlf=true o Git converte CRLF -> LF ao gravar o blob e
+# LF -> CRLF no checkout, e qualquer uma das duas coisas quebra a comparacao - inclusive para os
+# arquivos cuja origem usa CRLF.
+#
+# `-text` desliga toda conversao de fim de linha para os caminhos abaixo: o blob guarda os bytes
+# exatos do arquivo de trabalho. Os arquivos ADAPTADOS (com delta documentado) nao entram na lista,
+# porque o hash deles ja difere de proposito.
+include/env_tag.h        -text
+include/input_group.h    -text
+include/ota_asset.h      -text
+include/ota_body.h       -text
+include/state_store.h    -text
+include/status_msg.h     -text
+include/sticker_maint.h  -text
+include/tb_ca_cert.h     -text
+include/tb_queue.h       -text
+include/tg_commands.h    -text
+include/tg_maint.h       -text
+include/tg_updates.h     -text
+include/telegram.h       -text
+include/telegram_ca.h    -text
+include/time_source.h    -text
+include/types.h          -text
