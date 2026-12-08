@@ -111,6 +111,9 @@ STATE: head=0 gaps=0
 
 - `RELOGIO sem referencia` = nenhuma referencia de relogio ainda: todo carimbo novo sai como
   `SessionMillis`. Depois do primeiro sync a linha passa a `RELOGIO sincronizado - dd/mm/aaaa hh:mm`.
+- `build=` e `MD5` mudam a cada compilacao (o banner embute `__DATE__`/`__TIME__`), portanto o exemplo
+  acima identifica **um** binario: e assim que um log de bancada fica ligado a imagem exata que o
+  produziu. O MD5 do build gravado no fim da Etapa 7 foi `64981dedb8560d7db5e51dc67db01562`.
 - `hist[i]` mostra o `kind` e o `ts` que sera publicado (`Epoch` -> `value*1000+subsecond`; qualquer
   outro -> `sem-epoch`, nunca um epoch inventado), mais a checagem de ordem do arquivo inteiro
   (`fora-de-ordem=N`). A listagem e limitada a 16 registros.
