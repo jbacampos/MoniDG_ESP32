@@ -32,7 +32,29 @@ constexpr uint32_t INPUT_STABILIZE_MAX_MS = INPUT_STABILIZE_MS + (4UL * INPUT_DE
 
 constexpr char FIRMWARE_VERSION[] = "1.6.1";
 constexpr char DEVICE_ID[] = "DG-01";
-constexpr char FIRMWARE_STAGE[] = "Etapa 6 - persistencia (state.bin + pending.bin)";
+constexpr char FIRMWARE_STAGE[] = "Etapa 7 - relogio e timestamps (TsKind)";
+
+// -----------------------------------------------------------------------------
+// Semeacao de bancada do relogio (Etapa 7)
+//
+// O caminho real de sincronizacao e o SNTP iniciado por configTzTime() em TimeSource::begin(), e
+// ele so pode completar quando existir Wi-Fi (Etapa 8). Para a Etapa 7 poder ser aceita NA BANCADA
+// sem rede, este valor semeia o relogio do sistema com um epoch conhecido, uma unica vez no boot.
+// A partir dai time() devolve um instante valido e TimeSource::update() percorre o MESMO caminho de
+// codigo de um sync real (synced_ -> epochAtSync_/millisAtSync_), o que permite observar em placa a
+// conversao SessionMillis -> Epoch do historico e a ordem dos ts publicados.
+//
+// 0 = desligado (unico valor aceitavel em campo). Qualquer valor > 0 e EVIDENCIA DE BANCADA e o
+// banner imprime uma linha "BENCH" para que o log nunca seja confundido com um sync NTP real.
+constexpr uint32_t BENCH_EPOCH_SEED_S = 0;
+
+// Atraso (ms) entre o boot e a semeacao. Com 0 o relogio e semeado no primeiro loop, antes de
+// qualquer evento - o que prova apenas o caminho "sync -> resolve o estado desta sessao". Com um
+// atraso maior (por exemplo 20000) o aparelho passa aquele intervalo SEM referencia, exatamente
+// como ficara em campo antes do Wi-Fi subir: os eventos confirmados nesse intervalo entram em
+// pending.bin como SessionMillis e, na sincronizacao, sao convertidos para Epoch preservando a
+// ordem - que e o aceite da Etapa 7.
+constexpr uint32_t BENCH_EPOCH_SEED_DELAY_MS = 0;
 
 // -----------------------------------------------------------------------------
 // Time source / NTP

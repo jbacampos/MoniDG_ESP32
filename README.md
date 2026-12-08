@@ -18,8 +18,15 @@ O projeto original permanece como referencia e nao deve ser editado por esta mig
   tabela de particoes aprovada. **Build passou; FS de 896 KiB gravado e montado na placa real em
   2026-12-08** (`pio run -t upload` + `pio run -t uploadfs`; `state.bin` sobreviveu ao reset - ver
   `docs/TRACEABILITY.md`). Pendente de bancada: queda de energia, falta de espaco, montagem falha.
+- Etapa 7: relogio e regras de timestamp. `TsKind` (`Epoch`/`SessionMillis`/`LostSession`) preservado:
+  carimbos de uma sessao anterior sao rebaixados no boot (`include/session_lifecycle.h`) e a primeira
+  referencia de relogio resolve a fila (a partir de `tbLogHead`) e os carimbos desta sessao, uma unica
+  vez. `millis()` nunca vira epoch e um epoch nunca e inventado. **Validado em placa em 2026-12-08**
+  (rebaixamento, sincronizacao e ordem - ver `docs/TRACEABILITY.md`); NTP real depende do Wi-Fi da
+  Etapa 8.
 - Firmware funcional ainda nao portado: nao ha Wi-Fi, MQTT, Telegram nem OTA.
-  `src/main.cpp` e, nesta etapa, um alvo de bancada que persiste cada transicao confirmada.
+  `src/main.cpp` e, nesta etapa, um alvo de bancada que persiste cada transicao confirmada e mostra a
+  classificacao (`TsKind`) e a ordem dos instantes que serao publicados.
 - Nenhuma credencial real deve ser copiada para este projeto ou versionada.
 
 ## Build e gravacao
@@ -74,22 +81,40 @@ um log de bancada possa ser ligado ao binario exato que o produziu (o MD5 muda c
 
 ```text
 ==================================================================
- MoniDG_ESP32 - Etapa 6 - persistencia (state.bin + pending.bin)
- fw=1.6.1 dev=DG-01 plataforma=ESP32 build=Dec  8 2026 09:31:10
+ MoniDG_ESP32 - Etapa 7 - relogio e timestamps (TsKind)
+ fw=1.6.1 dev=DG-01 plataforma=ESP32 build=Dec  8 2026 10:48:35
 ==================================================================
 CHIP  : ESP32-D0WDQ6 rev 1 | 2 nucleos @ 240 MHz
-FLASH : 8192 KiB | sketch 434064 B
-SLOT  : app0 @0x010000 (1536 KiB, subtipo 0x10) | livre no slot 1138800 B
-MD5   : 51c3269b304da22c5c70c70b2d24edf4
+FLASH : 8192 KiB | sketch 441888 B
+SLOT  : app0 @0x010000 (1536 KiB, subtipo 0x10) | livre no slot 1130976 B
+MD5   : 79194d5499a4eb2614ded72afc981ad4
 CORE  : Arduino 2.0.17 | ESP-IDF v4.4.7-dirty
 MAC   : 24:62:AB:F0:71:B4
 BOOT  : POWERON (1)
-HEAP  : livre 341752 B | min 332032 B | total 366888 B
+HEAP  : livre 336536 B | min 326816 B | total 361672 B
 GPIO  : redeDisp=25 alimRede=26 offgrid=32 gerador=33 | active-high | inv=0000
 TEMPO : amostra 100 ms | debounce 150 ms | estabilizacao 400..1000 ms
 ==================================================================
-RELOGIO: sem NTP - timestamps em millis desta sessao
+[   645][E][vfs_api.cpp:182] remove(): /state.tmp does not exists or is directory
+STATE: state.bin carregado.
+[   659][E][vfs_api.cpp:182] remove(): /pending.tmp does not exists or is directory
+HISTORICO: timestamps de sessao anterior marcados como LostSession.
+STATE: timestamps persistidos rebaixados para LostSession.
+[  1103] Entradas iniciais: rede=0 alim_rede=0 offgrid=0 gerador=0
+[  1103] Estado persistido: rede=0 alim_rede=0 offgrid=0 gerador=0
+STATE: head=0 gaps=0
+[  1177] boot: RELOGIO sem referencia - timestamps em millis desta sessao (TsKind=SessionMillis)
+[  1193] boot: FS total=917504 used=16384 livre=901120 | pending.bin=20 B (1 reg) | head=0 | gaps=0
+[  1235] boot: hist[0] kind=LostSession ts=sem-epoch(millis=5801) rede=0 alimRede=0 offgrid=0 gerador=0 reboot=0 ordem=n/a
+[  1236] boot: hist total=1 | head=0 | impressos=1 | fora-de-ordem=0
 ```
+
+- `RELOGIO sem referencia` = nenhuma referencia de relogio ainda: todo carimbo novo sai como
+  `SessionMillis`. Depois do primeiro sync a linha passa a `RELOGIO sincronizado - dd/mm/aaaa hh:mm`.
+- `hist[i]` mostra o `kind` e o `ts` que sera publicado (`Epoch` -> `value*1000+subsecond`; qualquer
+  outro -> `sem-epoch`, nunca um epoch inventado), mais a checagem de ordem do arquivo inteiro
+  (`fora-de-ordem=N`). A listagem e limitada a 16 registros.
+- `tempo`/`hist` nao participam de decisao de estado: sao diagnostico, sem rede e sem escrita extra.
 
 - `FIRMWARE_VERSION`, `DEVICE_ID` e `FIRMWARE_STAGE` ficam em `include/config.h`; a decisao definitiva
   de identidade e do `/ota` (nome do asset/repositorio) continua pendente
@@ -100,6 +125,29 @@ RELOGIO: sem NTP - timestamps em millis desta sessao
   ocupe 4 MiB - ver `docs/HARDWARE_OTA_DECISIONS.md`).
 - `BOOT` traduz `esp_reset_reason()`; a classificacao completa (`ResetCause`/`BOOT_REASON_*`) chega
   com as etapas 9/12.
+
+### Bancada do relogio sem Wi-Fi (Etapa 7)
+
+Enquanto nao existe Wi-Fi (Etapa 8), o SNTP iniciado por `TimeSource::begin()` nao completa e todo
+carimbo novo sai como `SessionMillis` - que e o comportamento correto. Para exercitar o caminho
+pos-sincronizacao na bancada, `include/config.h` tem dois valores que **devem ficar em 0** em campo:
+
+```cpp
+constexpr uint32_t BENCH_EPOCH_SEED_S = 1765200000;   // epoch conhecido (2025-12-08 10:20 BRT)
+constexpr uint32_t BENCH_EPOCH_SEED_DELAY_MS = 20000; // espera 20 s antes de semear
+```
+
+O seed nao altera o `TimeSource`: ele apenas torna `time()` valido, entao `update()` percorre o mesmo
+caminho de um sync real (e o banner imprime uma linha `BENCH`). Roteiro para fechar o ultimo item do
+aceite - a conversao dos registros **desta** sessao:
+
+1. grave com os dois valores acima (`pio run -t upload --upload-port COMx`);
+2. nos primeiros 20 s provoque uma mudanca real em GPIO25/26/32/33: o evento entra em `pending.bin`
+   como `kind=SessionMillis ts=sem-epoch(millis=...)`;
+3. aos 20 s a serial mostra `RELOGIO: sincronizado via semeacao de bancada` e
+   `HISTORICO: timestamps de sessao convertidos para Epoch`;
+4. o dump seguinte deve mostrar o mesmo registro como `kind=Epoch ts=<epoch em ms>` com `ordem=ok`;
+5. volte os dois valores para **0**, grave de novo e confirme que o banner nao tem linha `BENCH`.
 
 ## Particoes
 
@@ -122,14 +170,24 @@ indisponivel.
 ## Testes
 
 O harness host copiado esta em `test/host/test_logic.cpp`; os fontes puros correspondentes estao em
-`include/`. Compilar e executar (exige um compilador host - o projeto usa `g++`/`clang++`; nesta
-maquina so ha `clang++` sem o SDK da Microsoft, portanto o binario ja compilado foi reexecutado):
+`include/`. Compilar e executar:
 
 ```text
 g++ -std=c++17 -Wall -Wextra -Iinclude test/host/test_logic.cpp -o test/host/test_logic.exe
 test/host/test_logic.exe
 ```
 
-Resultado atual: **440 verificacoes, 0 falhas**. A suite de dimensionamento de `getUpdates()` e
+Nesta maquina o unico compilador host funcional e o MinGW `g++` 5.1.0 que o PlatformIO instala (o
+`clang++`/`g++` do sistema estao incompletos); ele precisa do proprio `bin` no `PATH` e aceita `c++1z`
+em vez de `c++17`:
+
+```powershell
+$env:PATH = "$env:USERPROFILE\.platformio\packages\toolchain-gccmingw32\bin;" + $env:PATH
+g++ -std=c++1z -Wall -Wextra -Iinclude test/host/test_logic.cpp -o test/host/test_logic.exe
+.\test\host\test_logic.exe
+```
+
+Resultado atual: **475 verificacoes, 0 falhas** (440 da linha de base + 35 da suite
+`testSessionLifecycle()` da Etapa 7). A suite de dimensionamento de `getUpdates()` e
 compilada apenas quando `ArduinoJson` esta disponivel no include path do host (`-I<arduinojson>/src`).
 Consulte `docs/TRACEABILITY.md` para hashes, escopo e pendencias.

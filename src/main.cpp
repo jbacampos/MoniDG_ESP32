@@ -4,21 +4,28 @@
 #include <esp_ota_ops.h>
 #include <esp_system.h>
 #include <stdio.h>
+#include <sys/time.h>
 
 #include "config.h"
 #include "input_monitor.h"
+#include "session_lifecycle.h"
 #include "state_store.h"
 #include "tb_queue.h"
 #include "time_source.h"
 #include "types.h"
 
-// Etapa 6: persistencia (state.bin + pending.bin) sobre o LittleFS do ESP32.
+// Etapa 7: relogio e regras de timestamp (TsKind) sobre a persistencia da Etapa 6.
 //
-// This is still a bench target - there is no Wi-Fi, MQTT or Telegram - but it already honours
-// the two rules the persistence layer exists for:
-//   1. a confirmed GPIO change is written to flash BEFORE anything network-related can happen;
-//   2. a storage failure never stops the GPIO acquisition: the monitor keeps sampling, logging
-//      and counting gaps instead of blocking or formatting anything.
+// This is still a bench target - there is no Wi-Fi, MQTT or Telegram - but it already honours the
+// three rules the clock layer exists for:
+//   1. millis() is NEVER used as a Unix epoch: before a reference clock exists a timestamp is
+//      tagged SessionMillis, and a record written by a PREVIOUS session is demoted to LostSession
+//      at boot (a reboot restarts millis(), so resolving it against this session's reference would
+//      invent an epoch that never existed - see include/session_lifecycle.h);
+//   2. the first valid reference clock resolves what can be resolved, exactly once, and never
+//      fabricates an absolute time for what cannot (the queue and the persisted stamps);
+//   3. a confirmed GPIO change is still written to flash BEFORE anything network-related, and a
+//      storage/clock failure never stops the acquisition.
 //
 // The filesystem is never formatted automatically. On a new board (or after changing the
 // partition table) send the filesystem image once: pio run -t uploadfs.
@@ -34,9 +41,20 @@ PersistedState persisted{};
 uint32_t lastSample = 0;
 uint32_t lastDiag = 0;
 bool fsMounted = false;
+// True when state.bin was loaded, i.e. the persisted stamps belong to a PREVIOUS session and must
+// be demoted before anything can try to resolve them.
+bool haveState = false;
+
+// Bench clock seed bookkeeping (BENCH_EPOCH_SEED_* in config.h).
+uint32_t benchClockDeadline = 0;
+bool benchClockSeeded = false;
 
 // Bench diagnostic only. The production interval constant arrives with the telemetry stage.
 constexpr uint32_t STORAGE_DIAG_MS = 60000UL;
+
+// Cap on the records printed per history dump. The ordering check always covers the WHOLE file;
+// only the listing is capped, so a 512 KiB queue cannot flood the serial at boot.
+constexpr uint32_t HISTORY_DIAG_MAX = 16;
 
 // -----------------------------------------------------------------------------
 // Banner de boot (identificacao da imagem em execucao)
@@ -127,6 +145,13 @@ void printBootBanner() {
    Serial.printf("TEMPO : amostra %u ms | debounce %u ms | estabilizacao %u..%u ms\n", static_cast<unsigned>(INPUT_SAMPLE_MS),
                  static_cast<unsigned>(INPUT_DEBOUNCE_MS), static_cast<unsigned>(INPUT_STABILIZE_MS),
                  static_cast<unsigned>(INPUT_STABILIZE_MAX_MS));
+
+   if (BENCH_EPOCH_SEED_S > 0) {
+      // Loud on purpose: a seeded clock is bench evidence and must never be read as a real NTP sync.
+      Serial.printf("BENCH : relogio semeado em epoch=%u (BENCH_EPOCH_SEED_S) - NAO e sincronizacao NTP\n",
+                    static_cast<unsigned>(BENCH_EPOCH_SEED_S));
+   }
+
    Serial.println("==================================================================");
 }
 
@@ -186,6 +211,168 @@ void printPower(const char *tag, const PowerState &state) {
                  state.alimentacaoRede ? 1 : 0, state.alimentacaoOffgrid ? 1 : 0, state.alimentacaoGerador ? 1 : 0);
 }
 
+// -----------------------------------------------------------------------------
+// Relogio e timestamps (Etapa 7)
+//
+// The whole point of this block is to keep the three TsKind states honest:
+//   SessionMillis -> resolvable inside THIS session only;
+//   LostSession   -> a previous session's millis(), never resolvable, never an epoch;
+//   Epoch         -> an absolute instant, never shifted again.
+// Diagnostics mirror the payload decision of the origin's telemetry.cpp (Epoch publishes
+// ts = value * 1000 + subsecond; anything else publishes ts_unknown), so the Etapa 7 acceptance -
+// timestamp and ORDERING - can be checked from a bench log without any network.
+// -----------------------------------------------------------------------------
+
+const char *tsKindText(TsKind kind) {
+   switch (kind) {
+   case TsKind::Epoch:
+      return "Epoch";
+   case TsKind::SessionMillis:
+      return "SessionMillis";
+   case TsKind::LostSession:
+   default:
+      return "LostSession";
+   }
+}
+
+// One line describing the reference clock, in the same words the acceptance criterion uses.
+void printClock(const char *tag) {
+   if (!timeSource.synced()) {
+      Serial.printf("[%lu] %s: RELOGIO sem referencia - timestamps em millis desta sessao (TsKind=SessionMillis)\n",
+                    static_cast<unsigned long>(millis()), tag);
+      return;
+   }
+
+   const Timestamp ts = timeSource.now();
+   char when[24];
+   TimeSource::formatBrasilia(ts.value, when, sizeof(when));
+
+   Serial.printf("[%lu] %s: RELOGIO sincronizado - %s (epoch=%u.%03u, TsKind=%s)\n", static_cast<unsigned long>(millis()), tag, when,
+                 static_cast<unsigned>(ts.value), static_cast<unsigned>(ts.subsecond), tsKindText(ts.kind));
+}
+
+
+// Dumps the history with the instant that will be published for each record and verifies that the
+// absolute instants never go backwards. A LostSession/SessionMillis record cannot be ordered
+// against an epoch, so it is reported as such instead of being forced into an epoch.
+void printHistory(const char *tag) {
+   if (!fsMounted) {
+      Serial.printf("[%lu] %s: historico indisponivel (LittleFS nao montado)\n", static_cast<unsigned long>(millis()), tag);
+      return;
+   }
+
+   const uint32_t total = tbQueue.count();
+   uint32_t printed = 0;
+   uint32_t outOfOrder = 0;
+   unsigned long long lastMs = 0;
+   bool haveLast = false;
+
+   for (uint32_t index = 0; index < total; ++index) {
+      PendingRecord record;
+
+      if (!tbQueue.readAt(index, record)) {
+         Serial.printf("[%lu] %s: hist[%u] leitura falhou\n", static_cast<unsigned long>(millis()), tag, static_cast<unsigned>(index));
+         break;
+      }
+
+      const bool isEpoch = record.timestamp.kind == TsKind::Epoch;
+      const unsigned long long epochMs = timestampEpochMilliseconds(record.timestamp);
+      bool ordered = true;
+
+      if (isEpoch) {
+         ordered = !haveLast || epochMs >= lastMs;
+         lastMs = epochMs;
+         haveLast = true;
+
+         if (!ordered) {
+            ++outOfOrder;
+         }
+      }
+
+      if (printed >= HISTORY_DIAG_MAX) {
+         continue;
+      }
+
+      char instant[40];
+
+      if (isEpoch) {
+         snprintf(instant, sizeof(instant), "%llu", epochMs);
+      } else {
+         snprintf(instant, sizeof(instant), "sem-epoch(millis=%u)", static_cast<unsigned>(record.timestamp.value));
+      }
+
+      Serial.printf("[%lu] %s: hist[%u]%s kind=%s ts=%s rede=%d alimRede=%d offgrid=%d gerador=%d reboot=%u ordem=%s\n",
+                    static_cast<unsigned long>(millis()), tag, static_cast<unsigned>(index), (index < persisted.tbLogHead) ? "(publicado)" : "",
+                    tsKindText(record.timestamp.kind), instant, record.power.redeDisponivel ? 1 : 0, record.power.alimentacaoRede ? 1 : 0,
+                    record.power.alimentacaoOffgrid ? 1 : 0, record.power.alimentacaoGerador ? 1 : 0, static_cast<unsigned>(record.rebootReason),
+                    isEpoch ? (ordered ? "ok" : "FORA-DE-ORDEM") : "n/a");
+      ++printed;
+   }
+
+   Serial.printf("[%lu] %s: hist total=%u | head=%u | impressos=%u | fora-de-ordem=%u\n", static_cast<unsigned long>(millis()), tag,
+                 static_cast<unsigned>(total), static_cast<unsigned>(persisted.tbLogHead), static_cast<unsigned>(printed),
+                 static_cast<unsigned>(outOfOrder));
+}
+
+
+// Bench-only clock seed (see BENCH_EPOCH_SEED_S in config.h). It does NOT touch TimeSource: it only
+// makes time() valid, so update() takes the very same path a real SNTP sync takes.
+void seedBenchClock() {
+   timeval seeded{};
+   seeded.tv_sec = static_cast<time_t>(BENCH_EPOCH_SEED_S);
+   seeded.tv_usec = 0;
+
+   const bool ok = settimeofday(&seeded, nullptr) == 0;
+
+   char when[24];
+   TimeSource::formatBrasilia(BENCH_EPOCH_SEED_S, when, sizeof(when));
+
+   Serial.printf("[%lu] BENCH: relogio semeado em %s (epoch=%u) ok=%d - NAO e sincronizacao NTP\n", static_cast<unsigned long>(millis()), when,
+                 static_cast<unsigned>(BENCH_EPOCH_SEED_S), ok ? 1 : 0);
+}
+
+// Runs exactly once per session, on the first instant a reference clock exists (NTP, or the bench
+// seed). Everything that can be resolved is resolved here, in this order:
+//   1. the history from head onwards (records already published are left alone);
+//   2. the persisted stamps that belong to this session.
+// Records from a previous session were already demoted to LostSession at boot, so they are not
+// touched - which is exactly what prevents an invented epoch.
+void onTimeSynced(const char *source) {
+   const Timestamp at = timeSource.now();
+   char when[24];
+   TimeSource::formatBrasilia(at.value, when, sizeof(when));
+
+   Serial.printf("[%lu] RELOGIO: sincronizado via %s - %s (epoch=%u.%03u)\n", static_cast<unsigned long>(millis()), source, when,
+                 static_cast<unsigned>(at.value), static_cast<unsigned>(at.subsecond));
+
+   if (fsMounted && tbQueue.resolveSessionTimestamps(timeSource, persisted.tbLogHead)) {
+      Serial.printf("[%lu] HISTORICO: timestamps de sessao convertidos para Epoch (head=%u)\n", static_cast<unsigned long>(millis()),
+                    static_cast<unsigned>(persisted.tbLogHead));
+   }
+
+   bool changed = false;
+
+   if (timeSource.resolve(persisted.alive.timestamp)) {
+      changed = true;
+   }
+
+   if (timeSource.resolve(persisted.tgTimestamp)) {
+      changed = true;
+   }
+
+   if (changed) {
+      saveState();
+   }
+
+   // Evidence that the SAME-session stamp was resolved (and that a previous session's one was not).
+   Serial.printf("[%lu] ESTADO: alive.timestamp kind=%s value=%u.%03u | tg.timestamp kind=%s value=%u.%03u\n",
+                 static_cast<unsigned long>(millis()), tsKindText(persisted.alive.timestamp.kind), static_cast<unsigned>(persisted.alive.timestamp.value),
+                 static_cast<unsigned>(persisted.alive.timestamp.subsecond), tsKindText(persisted.tgTimestamp.kind),
+                 static_cast<unsigned>(persisted.tgTimestamp.value), static_cast<unsigned>(persisted.tgTimestamp.subsecond));
+
+   printHistory("pos-sincronizacao");
+}
+
 // Etapa 6 equivalent of the original boot rule: a state image that is absent, unreadable or not
 // yet reliable is replaced by the measured baseline. The ThingsBoard boot snapshot itself is a
 // telemetry concern and arrives with that stage.
@@ -236,19 +423,36 @@ void setup() {
    // firmware, so a bench log can be tied to the exact binary that produced it.
    printBootBanner();
 
+   // SNTP start, exactly as in the origin: non-blocking, and it owns the reference from now on.
    timeSource.begin();
-   Serial.printf("RELOGIO: %s\n", timeSource.synced() ? "sincronizado (epoch)" : "sem NTP - timestamps em millis desta sessao");
+   benchClockDeadline = millis() + BENCH_EPOCH_SEED_DELAY_MS;
 
    fsMounted = stateStore.begin();
 
-   if (fsMounted && stateStore.load(persisted)) {
+   haveState = fsMounted && stateStore.load(persisted);
+
+   if (haveState) {
       Serial.println("STATE: state.bin carregado.");
    } else if (fsMounted) {
       Serial.println("STATE: sem state.bin valido; usando defaults.");
    }
 
-   if (fsMounted && !tbQueue.begin()) {
-      Serial.println("AVISO: pending.bin nao pode ser recuperado; historico indisponivel.");
+   if (fsMounted) {
+      if (!tbQueue.begin()) {
+         Serial.println("AVISO: pending.bin nao pode ser recuperado; historico indisponivel.");
+      } else if (tbQueue.invalidateSessionTimestamps()) {
+         // Records written before this boot carry millis() of a session that no longer exists.
+         Serial.println("HISTORICO: timestamps de sessao anterior marcados como LostSession.");
+      }
+   }
+
+   // A reboot restarts millis(), so every persisted stamp of the loaded image belongs to a previous
+   // session and is demoted BEFORE anything can try to resolve it. This must run before
+   // adoptBaseline(), which writes a fresh stamp of THIS session and must stay SessionMillis.
+   const bool demoted = haveState && demotePersistedSessionTimestamps(persisted);
+
+   if (demoted) {
+      Serial.println("STATE: timestamps persistidos rebaixados para LostSession.");
    }
 
    inputs.begin();
@@ -260,16 +464,46 @@ void setup() {
       adoptBaseline(initial, timeSource.now());
    } else {
       printPower("Estado persistido", persisted.power);
+
+      const uint32_t queued = tbQueue.count();
+
+      if (persisted.tbLogHead > queued) {
+         // head past the end of the file can only come from a truncated/erased queue: never walk
+         // off the records that exist.
+         persisted.tbLogHead = queued;
+      }
+
       Serial.printf("STATE: head=%u gaps=%u\n", static_cast<unsigned>(persisted.tbLogHead), static_cast<unsigned>(persisted.tbGapCount));
+
+      if (demoted) {
+         // Persist the demotion once, so a second reboot does not re-read a resolvable SessionMillis.
+         saveState();
+      }
    }
 
+   printClock("boot");
    printStorage("boot");
+   printHistory("boot");
    lastSample = millis();
    lastDiag = lastSample;
 }
 
 void loop() {
    const uint32_t now = millis();
+
+   // Bench-only (BENCH_EPOCH_SEED_* in config.h): seeds the system clock after the configured delay
+   // so the interval WITHOUT a reference - the real field condition until Wi-Fi exists - can be
+   // reproduced on the bench, including the events recorded inside it.
+   if (BENCH_EPOCH_SEED_S > 0 && !benchClockSeeded && static_cast<int32_t>(now - benchClockDeadline) >= 0) {
+      benchClockSeeded = true;
+      seedBenchClock();
+   }
+
+   // Etapa 7: non-blocking (update() only reads time()) and it returns true exactly once per
+   // session, on the first instant a reference clock exists.
+   if (timeSource.update()) {
+      onTimeSynced(BENCH_EPOCH_SEED_S > 0 ? "semeacao de bancada" : "NTP");
+   }
 
    if (static_cast<uint32_t>(now - lastSample) >= INPUT_SAMPLE_MS) {
       lastSample = now;

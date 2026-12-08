@@ -140,3 +140,27 @@ nenhuma delas altera as regras funcionais invariaveis deste projeto.
   `pending.bin` criado com o header `RDG2` no boot, com o tamanho real do arquivo impresso no
   diagnostico. Medido na unidade: **8 MiB de flash** (a tabela aprovada de 4 MiB permanece; a decisao
   de usar o restante fica pendente). O mute do log `vfs` do core nao e possivel pelo firmware.
+
+## Etapa 7 — relogio e timestamps (TsKind)
+
+- `include/time_source.h`, `src/time_source.cpp` e `include/tb_queue.h` **nao foram alterados**: o
+  codigo de relogio do `Monitora_DG` (`configTzTime`/`time`/`localtime_r`) existe no core ESP32 2.0.17,
+  entao a adaptacao de NTP e de API e nenhuma. O que mudou e o que o firmware FAZ com o `TimeSource`.
+- A regra do reboot vive numa funcao pura compartilhada, `include/session_lifecycle.h`
+  (`demoteSessionTimestamp`/`demotePersistedSessionTimestamps`). O `Timestamp` nao guarda de qual sessao
+  veio, apenas o `TsKind`, portanto o chamador garante que so carimbos lidos do armazenamento passem
+  pelo rebaixamento. Em `setup()` a ordem e obrigatoria: `load()` -> rebaixar -> `adoptBaseline()`.
+- Nada e automatico por heranca: `invalidateSessionTimestamps()` no boot e
+  `resolveSessionTimestamps(timeSource, persisted.tbLogHead)` no primeiro sync sao chamados
+  explicitamente. Na Etapa 6 eles nao eram - e `TimeSource::update()` nunca era chamado, ou seja, a
+  sincronizacao jamais aconteceria mesmo com Wi-Fi.
+- Fila: registros ja publicados (`index < tbLogHead`) nunca sao reconvertidos, e `tbLogHead` e limitado a
+  `tbQueue.count()` no boot (head alem do fim so vem de fila truncada/apagada).
+- Seed de bancada (`BENCH_EPOCH_SEED_S` e `BENCH_EPOCH_SEED_DELAY_MS`, ambos **0 = desligado**): nao
+  toca o `TimeSource`; apenas semeia o relogio do sistema para que `update()` percorra o caminho real,
+  antes de o Wi-Fi da Etapa 8 existir. E evidencia de bancada (o banner avisa) e tem de ficar em 0 em
+  qualquer gravacao de campo.
+- Diagnostico permanente nesta etapa (nao e codigo de producao): `printClock()`, `printHistory()` com
+  `kind`, `ts` publicado e checagem de ordem do arquivo inteiro, e a linha `ESTADO: alive/tg.timestamp`
+  emitida na sincronizacao. O envio real (payload MQTT) continua na Etapa 9.
+

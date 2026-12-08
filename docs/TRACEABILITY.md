@@ -203,6 +203,104 @@ Evidencia em placa (2026-12-08):
 - `E (212) esp_core_dump_flash: No core dump partition found!` aparece duas vezes em cada boot porque
   a tabela aprovada nao tem particao de `coredump`. E informativo do ESP-IDF, nao erro do firmware.
 
+## Etapa 7 - relogio e timestamps (TsKind)
+
+Escopo do plano para esta etapa: adaptar NTP e as APIs de tempo ao ESP32, preservar `TsKind`
+(`Epoch`, `SessionMillis`, `LostSession`) e a conversao exata de eventos anteriores a sincronizacao,
+e nunca tratar `millis()` como Unix epoch - inclusive depois de um reboot.
+
+### Arquivos
+
+| Arquivo | Origem | Situacao |
+|---|---|---|
+| `include/time_source.h` | `Monitora_DG` | **identico** (`A6E33F3B7634264FBF55A2622C326D07BA41FF6283FDE7D74750558E04F1FE1C`) |
+| `src/time_source.cpp` | adaptado na Etapa 6 | **inalterado nesta etapa** (`3BE5FA71095B0851F183D843A5579D791E3EC784C3DF483A5ED5F07308C0B644`, so o comentario da Etapa 6) |
+| `include/tb_queue.h` | `Monitora_DG` | **identico** (`4552E4FFDBE9E66329DC05C703F357B50E6B5BB4CAF571579D6B663347FA9A44`) |
+| `include/types.h` | `Monitora_DG` | **identico** (`628F4BFC58BEF03F1D41620B5BCE5D456856E115E4A21318BEE78AC7E8A161CB`) |
+| `include/session_lifecycle.h` | **novo** | regra de rebaixamento pura (`SessionMillis` -> `LostSession`) |
+| `src/main.cpp` | adaptado | `invalidateSessionTimestamps()` no boot, `timeSource.update()` no loop, `onTimeSynced()`, limite de `tbLogHead`, diagnostico de `TsKind`/ordem |
+| `include/config.h` | novo conteudo | `BENCH_EPOCH_SEED_S`/`BENCH_EPOCH_SEED_DELAY_MS` (0 = desligado) e o novo `FIRMWARE_STAGE` |
+| `test/host/test_logic.cpp` | acrescimo | suite `testSessionLifecycle()` (`EXPECT` a mais) |
+
+Hashes conferidos nesta etapa contra o `Monitora_DG`: os quatro headers copiados continuam byte a byte
+iguais a origem (`input_group.h` segue com a unica divergencia documentada da Etapa 5,
+`inputLogicalLevel()`). `configTzTime()`, `time()` e `localtime_r()` existem no core ESP32 2.0.17
+(SNTP em `esp32-hal-time.c`), portanto o codigo de relogio do `Monitora_DG` compila sem adaptacao e
+nenhuma API ESP8266 foi mantida.
+
+### Regras implementadas (o que o reboot muda e o que nao muda)
+
+1. `TbQueue::invalidateSessionTimestamps()` roda uma vez por boot, logo apos `tbQueue.begin()`: todo
+   registro `SessionMillis` gravado por uma sessao anterior passa a `LostSession`.
+2. `demotePersistedSessionTimestamps()` roda depois do `load()` e **antes** de `adoptBaseline()`:
+   `alive.timestamp`, `tgTimestamp` e `redeFailStarted` do `state.bin` carregado perdem a
+   resolubilidade. A ordem e obrigatoria - o carimbo que o baseline cria nesta sessao tem de
+   continuar `SessionMillis`, e o harness cobre a idempotencia da regra.
+3. `timeSource.update()` roda a cada `loop()`. Ele apenas le `time()` (nao bloqueia) e devolve true
+   uma unica vez por sessao, no primeiro instante com referencia valida.
+4. `onTimeSynced()` resolve, nesta ordem: a fila a partir de `tbLogHead` (registros ja publicados nao
+   sao tocados) e os carimbos persistidos desta sessao. `saveState()` somente quando algo mudou.
+5. `persisted.tbLogHead` e limitado a `tbQueue.count()` no boot: um head alem do fim so pode vir de
+   fila truncada ou apagada.
+6. Nada disso altera o formato persistido: `state.bin` continua 764 B e `pending.bin` continua
+   `RDG2` + 16 B por registro, sem CRC e sem slots A/B.
+
+### Payload e ordem
+
+O contrato do `telemetry.cpp` da origem (o envio e da Etapa 9) continua o mesmo: `Epoch` publica
+`ts = value * 1000 + subsecond`; qualquer outro `TsKind` publica `ts_unknown` e **nunca** um epoch.
+Para tornar isso verificavel na serial sem rede, `printHistory()` imprime por registro o `kind`, o
+`ts` que sera publicado e o resultado da checagem de ordem; `fora-de-ordem=N` cobre o arquivo inteiro,
+enquanto a listagem e limitada a 16 registros para nao inundar a serial com uma fila de 512 KiB.
+
+### Validacao executada (2026-12-08, unidade `24:62:AB:F0:71:B4`)
+
+| Verificacao | Resultado |
+|---|---|
+| `pio run` | **SUCCESS**: 441.525 B de 1.572.864 B (28,1% do slot de 1,5 MiB), RAM 28.080 B (8,6%), **zero warnings** |
+| Harness host (MinGW `g++` 5.1.0 do PlatformIO, `-std=c++1z`) | **475 verificacoes, 0 falhas** (440 da linha de base + 35 da suite nova) |
+| Boot com 11 registros de sessao anterior | os 11 aparecem como `kind=LostSession ts=sem-epoch(millis=...)`, valores originais preservados; a mensagem `HISTORICO: timestamps de sessao anterior marcados como LostSession` e emitida quando ha o que rebaixar |
+| Carimbo persistido de sessao anterior | `STATE: timestamps persistidos rebaixados para LostSession`; `ESTADO: alive.timestamp kind=LostSession value=1174.000` |
+| Sincronizacao na mesma sessao | `ESTADO: alive.timestamp kind=Epoch value=1765199980.521` e `tg.timestamp kind=Epoch value=1765199979.347` = referencia - 19,479 s e - 20,653 s: resolucao exata ao milissegundo a partir de carimbos de 1,174 s e 0 s |
+| Ordem | `fora-de-ordem=0` em todos os dumps de historico |
+
+O caminho pos-sincronizacao foi exercitado na bancada sem Wi-Fi com `BENCH_EPOCH_SEED_S=1765200000` e
+`BENCH_EPOCH_SEED_DELAY_MS=20000` (ambos revertidos para **0** antes da gravacao final):
+
+```text
+[   665][E][vfs_api.cpp:105] open(): /littlefs/state.bin does not exist, no permits for creation
+STATE: sem state.bin valido; usando defaults.
+[  1237] boot: RELOGIO sem referencia - timestamps em millis desta sessao (TsKind=SessionMillis)
+[ 20653] BENCH: relogio semeado em 08/12/2025 10:20 (epoch=1765200000) ok=1 - NAO e sincronizacao NTP
+[ 20653] RELOGIO: sincronizado via semeacao de bancada - 08/12/2025 10:20 (epoch=1765200000.000)
+[ 20780] ESTADO: alive.timestamp kind=Epoch value=1765199980.521 | tg.timestamp kind=Epoch value=1765199979.347
+```
+
+Boot final (build com `BENCH_EPOCH_SEED_S=0`, MD5 `79194d5499a4eb2614ded72afc981ad4`), logo apos uma
+transicao confirmada na sessao anterior:
+
+```text
+STATE: state.bin carregado.
+HISTORICO: timestamps de sessao anterior marcados como LostSession.
+STATE: timestamps persistidos rebaixados para LostSession.
+[  1177] boot: RELOGIO sem referencia - timestamps em millis desta sessao (TsKind=SessionMillis)
+[  1193] boot: FS total=917504 used=16384 livre=901120 | pending.bin=20 B (1 reg) | head=0 | gaps=0
+[  1235] boot: hist[0] kind=LostSession ts=sem-epoch(millis=5801) rede=0 alimRede=0 offgrid=0 gerador=0 reboot=0 ordem=n/a
+[  1236] boot: hist total=1 | head=0 | impressos=1 | fora-de-ordem=0
+```
+
+### Limitacoes registradas
+
+- Sem Wi-Fi (Etapa 8) nao existe NTP real. O seed de bancada nao toca o `TimeSource`: ele apenas torna
+  `time()` valido, de modo que `update()` percorre o mesmo caminho de um sync SNTP. `BENCH_EPOCH_SEED_S`
+  deve permanecer 0 em qualquer gravacao de campo (o banner imprime uma linha `BENCH` quando nao esta).
+- A conversao dos registros **desta** sessao (`resolveSessionTimestamps`) exige um evento confirmado
+  antes da sincronizacao. No ensaio automatico a fila estava vazia nesse intervalo; o caminho fica
+  coberto com o seed atrasado mais uma mudanca real em GPIO25/26/32/33 (procedimento no README). A
+  exatidao da conversao em si e coberta pelo harness (`testTimestamps`, faixa de 5 s ao milissegundo).
+- Continuam pendentes da Etapa 6: queda de energia durante `append`/rename, falta de espaco,
+  `state.bin` de tamanho desconhecido, migracao de formato e o ensaio real de OTA/rollback.
+
 Convencao de fim de linha (importante para a verificacao por hash): os arquivos copiados da origem
 mantem **LF**, para que o SHA-256 continue comparavel ao `Monitora_DG`; os arquivos criados nesta
 migracao (`include/config.h`, `src/main.cpp`, `src/input_monitor.*`, docs) usam CRLF. Converter um

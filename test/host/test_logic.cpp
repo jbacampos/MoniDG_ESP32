@@ -24,6 +24,7 @@
 #include "input_group.h"
 #include "ota_asset.h"
 #include "ota_body.h"
+#include "session_lifecycle.h"
 #include "state_store.h"
 #include "status_msg.h"
 #include "sticker_maint.h"
@@ -388,6 +389,101 @@ void testTimestamps() {
    already.value = epochAtSync;
    EXPECT(!resolveSessionTimestamp(already, epochAtSync, 10000));
    EXPECT(already.value == epochAtSync);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Etapa 7: ciclo de vida do TsKind entre sessoes (SessionMillis -> LostSession no boot) e por que
+// o rebaixamento existe. Puro: as mesmas funcoes que o firmware usa em setup()/onTimeSynced().
+// ---------------------------------------------------------------------------------------------
+void testSessionLifecycle() {
+   const uint32_t epochAtSync = 1700000000UL;
+
+   // Contrato: qualquer SessionMillis que chegue a esta funcao veio do state.bin carregado no boot,
+   // isto e, de uma sessao anterior - por isso o rebaixamento e incondicional. Garantir que o carimbo
+   // da sessao ATUAL nao passe por aqui e responsabilidade do chamador: setup() rebaixa ANTES de
+   // adoptBaseline(), que cria o primeiro carimbo desta sessao.
+   Timestamp loaded;
+   loaded.kind = TsKind::SessionMillis;
+   loaded.value = 12345;
+   EXPECT(demoteSessionTimestamp(loaded));
+   EXPECT(loaded.kind == TsKind::LostSession);
+   EXPECT(loaded.value == 12345);
+
+   // Ja rebaixado num boot anterior: idempotente, nada a regravar em state.bin.
+   EXPECT(!demoteSessionTimestamp(loaded));
+   EXPECT(loaded.kind == TsKind::LostSession);
+
+   // Por que o rebaixamento existe: sem ele, o millis() de uma sessao anterior seria resolvido
+   // contra a referencia desta sessao e produziria uma epoca que NUNCA existiu.
+   Timestamp stale;
+   stale.kind = TsKind::SessionMillis;
+   stale.value = 90000; // millis da sessao anterior (o reboot reinicia o contador)
+
+   Timestamp invented = stale;
+   EXPECT(resolveSessionTimestamp(invented, epochAtSync, 95000));
+   EXPECT(timestampEpochMilliseconds(invented) == 1699999995000ULL);
+
+   // Rebaixado no boot, o mesmo carimbo preserva o valor original e deixa de ser resolvivel.
+   Timestamp previous = stale;
+   EXPECT(demoteSessionTimestamp(previous));
+   EXPECT(previous.kind == TsKind::LostSession);
+   EXPECT(previous.value == 90000);
+   EXPECT(previous.subsecond == 0);
+
+   Timestamp stillLost = previous;
+   EXPECT(!resolveSessionTimestamp(stillLost, epochAtSync, 95000));
+   EXPECT(stillLost.kind == TsKind::LostSession);
+   EXPECT(stillLost.value == 90000);
+
+   // Idempotente: uma segunda passada nao pede outra gravacao de state.bin.
+   EXPECT(!demoteSessionTimestamp(previous));
+   EXPECT(previous.kind == TsKind::LostSession);
+
+   // Epoch sobrevive ao reboot intacto, inclusive a fracao de milissegundo.
+   Timestamp epoch;
+   epoch.kind = TsKind::Epoch;
+   epoch.value = epochAtSync;
+   epoch.subsecond = 250;
+   EXPECT(!demoteSessionTimestamp(epoch));
+   EXPECT(epoch.kind == TsKind::Epoch);
+   EXPECT(epoch.value == epochAtSync);
+   EXPECT(epoch.subsecond == 250);
+
+   // Estado persistido completo: os tres carimbos que um reboot transforma em sessao anterior.
+   PersistedState state;
+   state.validReliable = true;
+   state.alive.timestamp.kind = TsKind::SessionMillis;
+   state.alive.timestamp.value = 1000;
+   state.tgTimestamp.kind = TsKind::SessionMillis;
+   state.tgTimestamp.value = 2000;
+   state.redeFailStarted.kind = TsKind::SessionMillis;
+   state.redeFailStarted.value = 3000;
+
+   EXPECT(demotePersistedSessionTimestamps(state));
+   EXPECT(state.alive.timestamp.kind == TsKind::LostSession);
+   EXPECT(state.tgTimestamp.kind == TsKind::LostSession);
+   EXPECT(state.redeFailStarted.kind == TsKind::LostSession);
+   EXPECT(state.alive.timestamp.value == 1000);
+   EXPECT(state.tgTimestamp.value == 2000);
+   EXPECT(state.redeFailStarted.value == 3000);
+   EXPECT(!demotePersistedSessionTimestamps(state));
+
+   // Um estado que ja estava em epoch (sincronizado antes do reboot) nao e rebaixado.
+   PersistedState synced;
+   synced.alive.timestamp.kind = TsKind::Epoch;
+   synced.alive.timestamp.value = epochAtSync;
+   synced.tgTimestamp.kind = TsKind::Epoch;
+   synced.tgTimestamp.value = epochAtSync + 1;
+   synced.redeFailStarted.kind = TsKind::Epoch;
+   synced.redeFailStarted.value = epochAtSync + 2;
+
+   EXPECT(!demotePersistedSessionTimestamps(synced));
+   EXPECT(synced.alive.timestamp.kind == TsKind::Epoch);
+   EXPECT(synced.tgTimestamp.kind == TsKind::Epoch);
+   EXPECT(synced.redeFailStarted.kind == TsKind::Epoch);
+   EXPECT(synced.alive.timestamp.value == epochAtSync);
+   EXPECT(synced.tgTimestamp.value == epochAtSync + 1);
+   EXPECT(synced.redeFailStarted.value == epochAtSync + 2);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1083,6 +1179,7 @@ int main() {
    testStaggeredTransferRegression();
    testLongOverlapIsReported();
    testTimestamps();
+   testSessionLifecycle();
    testContradictions();
    testVisualQueue();
    testVisualSendDecision();
