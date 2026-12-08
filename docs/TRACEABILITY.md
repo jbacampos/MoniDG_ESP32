@@ -202,3 +202,10 @@ Evidencia em placa (2026-12-08):
   Arduino 2.0.17 / ESP-IDF v4.4.7, MAC `24:62:AB:F0:71:B4`, `BOOT POWERON`, heap livre ~341 KB.
 - `E (212) esp_core_dump_flash: No core dump partition found!` aparece duas vezes em cada boot porque
   a tabela aprovada nao tem particao de `coredump`. E informativo do ESP-IDF, nao erro do firmware.
+
+Convencao de fim de linha (importante para a verificacao por hash): os arquivos copiados da origem
+mantem **LF**, para que o SHA-256 continue comparavel ao `Monitora_DG`; os arquivos criados nesta
+migracao (`include/config.h`, `src/main.cpp`, `src/input_monitor.*`, docs) usam CRLF. Converter um
+arquivo copiado para CRLF muda todos os bytes e invalida a comparacao - aconteceu durante este ensaio
+e foi revertido: `types.h`, `tb_queue.h`, `time_source.h` e `state_store.h` voltaram a bater SHA-256
+com a origem.
