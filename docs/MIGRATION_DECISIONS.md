@@ -309,9 +309,13 @@ nenhuma delas altera as regras funcionais invariaveis deste projeto.
   nao era alcancavel: ping e HTTP falhavam).
 - `/ota force` nao exposto nesta etapa: `tg_commands.h` e' copia identica e reconhece apenas `/ota`; a
   politica pura ja suporta o modo forcado.
-- **Estado**: atualizacao real 1.6.1 -> 1.7.0 verificada em placa (app0 -> app1, `boot_reason=9`), e dois
-  caminhos de falha exercitados sem trocar a imagem. Pendente: exercitar a consulta real ao GitHub, que
-  exige um release publicado (o repositorio ainda nao tem).
+- **Estado**: atualizacao real 1.6.1 -> 1.7.0 verificada em placa (app0 -> app1, `boot_reason=9`), depois
+  **1.7.0 -> 1.7.1 pela release publicada no GitHub** (asset `MoniDG.bin`, 1.064.112 B) e dois caminhos de
+  falha exercitados sem trocar a imagem.
+- **Cabecalho `Accept` no download**: a URL de asset da API devolve o JSON de metadados se o cliente nao
+  pedir `application/octet-stream`; sem esse cabecalho o `Update` recebe 1.477 B e recusa (bug real de
+  bancada em 08/12/2026, corrigido). Fica tambem um fallback para o endpoint estavel
+  (`OTA_FIRMWARE_URL`) quando o estado nao tem a URL do asset.
 - **Credencial do GitHub renomeada** de `TELEGRAM_REPO_TOKEN` para `GITHUB_OTA_TOKEN`: mesmo valor e mesmo
   significado, mas o nome antigo (herdado do `Monitora_DG`) sugeria credencial de Telegram. O simbolo e' um
   Personal Access Token da CONTA do GitHub e e' **opcional** em repositorio publico (vazio/placeholder ->

@@ -1503,7 +1503,9 @@ void runPendingOtaIfRequested() {
    persisted.otaRequested = false;
    saveState();
 
-   const char *url = bench ? BENCH_OTA_URL : persisted.otaAssetUrl;
+   // Fallback: um estado antigo (ou vazio) sem a URL do asset ainda consegue atualizar pelo endpoint
+   // estavel da release, que e' publico e nao exige cabecalho extra.
+   const char *url = bench ? BENCH_OTA_URL : (persisted.otaAssetUrl[0] != '\0' ? persisted.otaAssetUrl : OTA_FIRMWARE_URL);
 
    // Bounded wait for the network, exactly like the origin (OTA_BOOT_WIFI_WAIT_MS). The attempt runs at
    // ~1.9 s from power-on, BEFORE the interface is up: without this wait HTTPClient fails immediately

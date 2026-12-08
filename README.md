@@ -53,7 +53,8 @@ O projeto original permanece como referencia e nao deve ser editado por esta mig
   a última release e **não grava flash nem reinicia** quando não há versão nova; havendo, persiste o pedido
   e a instalação roda no boot seguinte com o heap limpo. Falha **nunca** troca o slot de boot. **Validado
   em placa em 2026-12-08**: atualização real **1.6.1 → 1.7.0** (`app0` → `app1`, `boot_reason=9`), mais dois
-  caminhos de falha preservando a imagem.
+  caminhos de falha preservando a imagem. Segunda prova em 08/12/2026: **1.7.0 → 1.7.1** direto da release
+  publicada no GitHub (asset `MoniDG.bin`, 1.064.112 B, 45 s de download).
 - Estado: **todas as 12 etapas funcionais do plano estão implementadas**. Falta a Etapa 13
   (integração/regressão e ensaio prolongado) e a 14 (encerramento/documentação final).
   `src/main.cpp` continua sendo um alvo de bancada, mas ja com a cadeia completa de dados.

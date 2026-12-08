@@ -226,6 +226,15 @@ bool Ota::run(const char *url) {
       return false;
    }
 
+   // A URL de asset da API (api.github.com/repos/<dono>/<repo>/releases/assets/<id>) SO devolve o
+   // binario quando o cliente pede octet-stream. Sem este cabecalho a API responde 200 com o JSON de
+   // metadados (1.477 B na release v1.7.1) e o Update recusaria por tamanho - foi exatamente o que
+   // aconteceu na bancada em 08/12/2026. O endpoint estavel
+   // (github.com/<dono>/<repo>/releases/download/<tag>/<asset>) nao precisa deste cabecalho.
+   if (!plain && strstr(url, "api.github.com") != nullptr) {
+      http.addHeader("Accept", "application/octet-stream");
+   }
+
    // O endpoint estavel do asset exige o token; o CDN (apos o redirecionamento) nao deve recebe-lo.
    if (!plain && tokenUsable()) {
       http.addHeader("Authorization", String("Bearer ") + GITHUB_OTA_TOKEN);

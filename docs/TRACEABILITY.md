@@ -721,7 +721,7 @@ MoniRes. A politica de versao e a CA sao copias identicas, com teste host.
 | Item | Valor |
 |---|---|
 | `pio run` | **SUCCESS**, zero warnings |
-| Flash | **1.057.541 B de 1.572.864 B (67,2% do slot)** |
+| Flash | **1.057.849 B de 1.572.864 B (67,3% do slot)** |
 | RAM | **50.712 B de 327.680 B (15,5%)** |
 | Harness host | **545 verificacoes, 0 falhas** (525 + 20 da politica de versao) |
 
@@ -752,11 +752,31 @@ correto e o aviso de boot reportando a atualizacao.
 | Tentativa antes de a interface subir (bug do porte) | `http=-1` em **17 ms**; imagem mantida; corrigido com a espera de rede |
 | `/ota` sem release publicada (GitHub 404) | previsto: `checkVersion` devolve `Unknown` e o aparelho responde "nao foi possivel verificar" sem reiniciar |
 
+### Segundo bug de bancada (2026-12-08) - `/ota` real contra a release v1.7.1
+
+Depois de a 1.7.0 estar na placa, um `/ota` de verdade consultou o GitHub com sucesso
+(`Nova versao disponivel: v1.7.1 (instalada: 1.7.0)`) e **falhou na instalacao**.
+
+- **Causa**: `checkVersion()` persiste `asset["url"]`, o endpoint **de asset da API**
+  (`api.github.com/repos/<dono>/<repo>/releases/assets/<id>`). Essa URL so devolve o binario quando o
+  cliente pede `Accept: application/octet-stream`; sem o cabecalho a API responde **200 com 1.477 B de
+  JSON** de metadados, e o `Update` recusou por tamanho (`OTA_MIN_IMAGE_BYTES` = 256 KiB). Confirmado do
+  PC no mesmo asset: sem `Accept` -> 1.477 B; com `Accept` -> 1.064.112 B.
+- **Correcao**: `Accept: application/octet-stream` quando o host e' `api.github.com` (o endpoint estavel
+  `github.com/.../releases/download/<tag>/<asset>` nao precisa dele) e **fallback** para
+  `OTA_FIRMWARE_URL` (endpoint estavel) quando o estado nao tem a URL do asset.
+- **Prova em placa**: o mesmo URL travado no estado passou a gravar a imagem
+  (`OTA: http=200`, `OTA: imagem gravada (1064112 B)`) e o reboot entrou em `app1` com `boot_reason=9`;
+  o download levou **~45 s** (CDN do GitHub, contra 85 s do host do Telegram).
+- **Atencao**: o binario publicado como asset da v1.7.1 foi construido **antes** desta correcao; um
+  aparelho rodando exatamente aquele asset falharia no proximo `/ota`. O build deste repositorio (com a
+  correcao, `fw=1.7.1`) e' o que deve ser gravado/publicado.
+
 ### Limitacoes registradas
 
-- **A consulta real ao GitHub nao foi exercitada em placa**: o repositorio ainda nao tem release (a API
-  devolve 404, conferido do PC). O caminho de falha esta implementado e a politica semver tem teste
-  host, mas o primeiro release publicado e' que fecha essa evidencia.
+- **Consulta real ao GitHub**: **exercitada em 08/12/2026** contra a release v1.7.1 - `checkVersion`
+  devolveu `Newer`, localizou `MoniDG.bin`, o download gravou 1.064.112 B e o aparelho reiniciou em
+  `app1`. O caso "sem release" (HTTP 404 -> `Unknown`) segue previsto e nao instala nada.
 - **Sem rollback automatico** (ver delta 6).
 - O download de 1 MB levou **~85 s** (host de arquivos do Telegram, TLS no ESP32); um asset do GitHub/CDN
   tende a ser mais rapido.
