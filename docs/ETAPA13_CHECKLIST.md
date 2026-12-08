@@ -1,0 +1,70 @@
+# Etapa 13 - Checklist de integracao e regressao
+
+Objetivo do plano: provar que as 12 etapas funcionam **juntas** - compilacao limpa, reboots, servicos
+indisponiveis, nenhuma regressao funcional - e observar o conjunto por um periodo longo.
+
+Convencoes desta lista:
+
+- **PROVADO** - existe evidencia registrada (Serial, Telegram, harness ou logs de bancada).
+- **PENDENTE** - ainda nao exercitado; diz exatamente o que falta e quem faz.
+- Toda evidencia em placa usa o mesmo aparelho de bancada (dev `DG-01`, MAC `24:62:AB:F0:71:B4`,
+  IP `192.168.68.68`).
+
+## 1. Compilacao
+
+| Item | Como | Resultado |
+|---|---|---|
+| Build limpo (do zero) | `pio run -t clean` + `pio run` | **PROVADO** - 51 s, **0 warnings**, **0 erros**, 1.057.849 B (67,3% do slot), RAM 50.712 B (15,5%) |
+| Harness host | `g++ -std=c++1z -Wall -Wextra -Iinclude -I<ArduinoJson>` + executar | **PROVADO** - **545 verificacoes, 0 falhas** |
+| Origem intacta | `pio run -e nodemcuv2` no `Monitora_DG` | **PROVADO** - SUCCESS, 511.019 B (48,9%), RAM 48.168 B (58,8%) |
+
+## 2. Reinicios e persistencia
+
+| Cenario | Como verificar | Resultado |
+|---|---|---|
+| Reinicio comandado (`/reboot`) | comando + aviso de boot + offsets | **PROVADO** (Etapa 10) - reinicia uma vez, nao repete o comando |
+| Queda de energia | banner `BOOT: registro #N` + `boot_reason` | **PROVADO** (boots 11..20, inclusive entre versoes) - estado em LittleFS/NVS sobreviveu |
+| Boot sem sessao anterior | `Motivo` do aviso | **PROVADO** - `Energizacao` (1) quando nao houve sessao |
+| Motivo OTA | `/ota` -> reboot | **PROVADO** - `Atualizacao OTA (/ota)` (9) |
+
+## 3. Servicos indisponiveis
+
+| Cenario | Como verificar | Resultado |
+|---|---|---|
+| Wi-Fi sem SSID | `TEST_MODE` com SSID inexistente | **PROVADO** (Etapa 8) - `NO_SSID_AVAIL`, retry sem travar o loop |
+| Wi-Fi cai e volta | desligar AP / afastar placa | **PROVADO parcial** - reconexao observada em bancada; falta uma queda longa planejada |
+| ThingsBoard fora do ar | host/porta inalcancavel | **PENDENTE** - simular em build de bancada (host invalido) e observar backoff 5->60 s |
+| Telegram fora do ar | token/host invalido em build de bancada | **PENDENTE** - mesmo metodo; o monitoramento deve continuar |
+| GitHub sem release | repositorio sem release | **PROVADO** (404 -> `Unknown`, nada instalado) |
+
+## 4. Regressao funcional (o que o aparelho faz)
+
+| Funcao | Evidencia | Resultado |
+|---|---|---|
+| Amostragem das entradas / estados | `Estado: rede=1 alim=1 offgrid=0 gerador=0` no aviso e no `/s` | **PROVADO** |
+| Historico e fila de telemetria | `pending.bin`, `head`, `gaps` nos diagnosticos | **PROVADO** |
+| Horario/NTP e janela de sessao | Etapa 7 (democao, mesma sessao, fila pre-sync ao ms) | **PROVADO** |
+| Aviso de boot (Model B) | ids 811..896, retencao e linha `OTA: tentativa falhou` | **PROVADO** |
+| FALTA/RETORNO com carencia | 15 s de carencia mantendo o instante original | **PROVADO** (Etapa 11) |
+| Stickers e linha visual de LEDs | `fallSticker`, `retSticker`, `visualFila` no `TG estado` | **PROVADO** |
+| `/s` e `/reboot` | comandos reais no chat de teste | **PROVADO** |
+| `/ota` | 1.6.1 -> 1.7.0 (Telegram) e 1.7.0 -> 1.7.1 (GitHub) | **PROVADO** |
+
+## 5. Ensaio prolongado
+
+| Item | Meta | Resultado |
+|---|---|---|
+| Duracao | 2 h sem reiniciar a placa | **EM ANDAMENTO** - captura continua em `%TEMP%\soak_e13.txt` |
+| Reinicios inesperados | 0 banners novos durante o ensaio | a apurar |
+| Heap | sem queda monotonicamente decrescente; `min` estavel | a apurar |
+| Fila/FS | `gaps=0`, `pending.bin` drenando | a apurar |
+| Maior intervalo do loop | registrar e comparar com a origem (bloqueio de rede) | **medido 9.469 ms** - mesma ordem do bloqueio TLS da origem (7,9 s no handshake) |
+| Avisos de amostragem atrasada | contar e correlacionar com envio TB/Telegram | **observado** `amostragem atrasada 2265ms` |
+
+## 6. Pendencias para encerrar a Etapa 13
+
+1. Concluir o ensaio de 2 h e extrair as metricas da secao 5.
+2. Simular ThingsBoard e Telegram indisponiveis (build de bancada, revertido depois).
+3. Uma queda de energia deliberada durante operacao normal (tomada), confirmando `boot_reason` e o
+   registro de boot.
+4. Consolidar tudo em `docs/TRACEABILITY.md` (secao Etapa 13) e commitar.
