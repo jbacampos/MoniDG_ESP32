@@ -263,6 +263,11 @@ enquanto a listagem e limitada a 16 registros para nao inundar a serial com uma 
 | Carimbo persistido de sessao anterior | `STATE: timestamps persistidos rebaixados para LostSession`; `ESTADO: alive.timestamp kind=LostSession value=1174.000` |
 | Sincronizacao na mesma sessao | `ESTADO: alive.timestamp kind=Epoch value=1765199980.521` e `tg.timestamp kind=Epoch value=1765199979.347` = referencia - 19,479 s e - 20,653 s: resolucao exata ao milissegundo a partir de carimbos de 1,174 s e 0 s |
 | Ordem | `fora-de-ordem=0` em todos os dumps de historico |
+| `Epoch` sobrevive ao reboot | `tg.timestamp kind=Epoch value=1765199979.347` atravessou o reboot sem ser rebaixado nem reconvertido (a resolucao ja em `Epoch` e no-op) |
+
+Terceiro ensaio (seed com 60 s de atraso): as quatro entradas ficaram estaveis em `0000` durante toda a
+janela, sem transicao confirmada, portanto nao havia registro desta sessao para converter - a fila
+continuou com o registro `LostSession` e `alive.timestamp` (rebaixado) nao foi resolvido.
 
 O caminho pos-sincronizacao foi exercitado na bancada sem Wi-Fi com `BENCH_EPOCH_SEED_S=1765200000` e
 `BENCH_EPOCH_SEED_DELAY_MS=20000` (ambos revertidos para **0** antes da gravacao final):
