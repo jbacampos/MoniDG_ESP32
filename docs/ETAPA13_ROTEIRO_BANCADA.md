@@ -1,0 +1,245 @@
+# Roteiro de bancada - Etapa 13 (para executar quando possivel)
+
+Tudo o que falta para fechar a Etapa 13 esta aqui, na ordem. Cada fase tem: **o que fazer**, **o que
+esperar** e **o que anotar**. Tempo total aproximado: **1 h 15 min** (fora o ensaio de 2 h, que roda
+sozinho).
+
+Pre-requisitos:
+
+- Placa na USB (porta `COM3`) e nenhum outro programa usando a serial (feche o *monitor* da PlatformIO).
+- Terminal na pasta do projeto: `cd "D:\João\OneDrive\Documentos\Arduino\MoniDG_ESP32"`.
+- Acesso ao GitHub (site) e ao chat de teste no Telegram.
+- Acesso ao roteador (para as fases 3 e 4).
+
+Ferramentas criadas para este roteiro:
+
+| Ferramenta | Para que serve |
+|---|---|
+| `tools\captura_serial.ps1` | captura a serial por N segundos (`-Reset` reinicia a placa antes) |
+| `tools\analisa_ensaio.ps1` | extrai as metricas de um log de ensaio |
+| `docs\ETAPA13_CHECKLIST.md` | tabela onde o resultado de cada fase e' marcado |
+
+---
+
+## Fase 0 - Checagens iniciais (5 min)
+
+```powershell
+cd "D:\João\OneDrive\Documentos\Arduino\MoniDG_ESP32"
+git status --porcelain              # tem que estar vazio
+git log --oneline -1                # c25c6e3 (ou mais novo)
+Get-Item dist\MoniDG.bin            # 1.064.432 B - binario pronto para publicar
+Test-Path "$env:TEMP\soak_e13.done" # True = ensaio terminou
+```
+
+**Anotar**: versao instalada na placa (mande `/s` no chat: deve dizer `Versao: 1.7.2`).
+
+---
+
+## Fase 1 - Publicar a release v1.7.2 (10 min, no site do GitHub)
+
+1. Abra `https://github.com/jbacampos/MoniDG_ESP32/releases/new`.
+2. **Tag**: `v1.7.2` (criar a tag no publish, target `main`).
+3. **Titulo**: `MoniDG 1.7.2 - OTA corrigido (Accept do asset)`.
+4. **Descricao** (sugestao): correcao do download do asset da API (`Accept: application/octet-stream`)
+   e fallback para o endpoint estavel; renomeacao `TELEGRAM_REPO_TOKEN` -> `GITHUB_OTA_TOKEN`.
+5. **Anexe o arquivo** `dist\MoniDG.bin` - o nome do anexo tem que ser **exatamente `MoniDG.bin`**.
+6. Marque **Set as the latest release**. **Nao** deixe como *draft* nem marque *pre-release* (o firmware
+   ignora os dois).
+7. **Publish release**.
+
+Conferir pela linha de comando:
+
+```powershell
+$r = Invoke-RestMethod 'https://api.github.com/repos/jbacampos/MoniDG_ESP32/releases/latest' -Headers @{ 'User-Agent'='MoniDG' }
+"tag=$($r.tag_name) draft=$($r.draft) prerelease=$($r.prerelease)"
+$r.assets | ForEach-Object { "$($_.name) = $($_.size) B" }
+```
+
+**Esperado**: `tag=v1.7.2 draft=False prerelease=False` e `MoniDG.bin = 1064432 B`.
+
+> Opcional e recomendado: **apague o asset da v1.7.1** (ou a release inteira). Aquela imagem nao tem a
+> correcao do `Accept` e, se for instalada, deixa o aparelho sem conseguir baixar atualizacoes futuras.
+
+**Teste no aparelho**: mande `/ota` no chat.
+
+**Esperado**: `MoniDG já está atualizado.` / `Versão: 1.7.2` - **sem** reiniciar (a placa ja esta na
+1.7.2). Se aparecer "Nova versao disponivel", a tag publicada esta a frente da versao gravada: regrave
+`dist\MoniDG.bin` por USB e repita.
+
+## Fase 2 - Fechar o ensaio de 2 h e extrair as metricas (5 min)
+
+Se o ensaio ainda estiver rodando (`Test-Path "$env:TEMP\soak_e13.done"` = `False`), espere terminar ou
+encerre antes:
+
+```powershell
+Get-CimInstance Win32_Process -Filter "Name='pwsh.exe'" |
+   Where-Object { $_.CommandLine -like '*soak_e13*' } |
+   ForEach-Object { Stop-Process -Id $_.ProcessId -Force }
+```
+
+Se a captura morreu (queda de energia ou o PC desligou), refaca:
+
+```powershell
+Start-Process pwsh -ArgumentList '-NoProfile','-File','.\tools\captura_serial.ps1','-Seconds','7200','-Out',"$env:TEMP\soak_e13.txt" -WindowStyle Hidden
+```
+
+Extrair as metricas:
+
+```powershell
+.\tools\analisa_ensaio.ps1
+```
+
+**Esperado** (2 h de ensaio):
+
+| Metrica | Meta |
+|---|---|
+| `banners de boot no log` | **0** (nenhum reinicio) |
+| `watchdog/panic` | **0** |
+| `fila com gaps (!=0)` | **0** |
+| `erros de VFS/FS` | **0** |
+| `Telegram getUpdates ok=1` | ~360 (um a cada 20 s); `ok=0` deve ser raro |
+| `heap minimo visto` | acima de ~100.000 B, sem cair ao longo do ensaio |
+| `maior intervalo do loop` | ~9.500 ms (bloqueio de rede, igual a origem) |
+
+**Anotar**: cole a saida inteira do script em `docs\ETAPA13_CHECKLIST.md` (secao 5) e marque os itens.
+
+> Observacao ja registrada: aparece **1 aviso de "amostragem atrasada" por ciclo de `getUpdates`**
+> (~20 s). E' o bloqueio da chamada HTTPS do Telegram, o mesmo comportamento da origem. Anote a
+> contagem final; se o numero for muito maior que `duracao_horas * 180`, investigue.
+
+---
+
+## Fase 3 - Internet fora do ar (ThingsBoard + Telegram) (25 min)
+
+Este teste derruba **ThingsBoard, Telegram e NTP de uma vez**, sem mexer no codigo: o Wi-Fi continua, a
+internet nao.
+
+1. Inicie a captura (15 min):
+
+   ```powershell
+   .\tools\captura_serial.ps1 -Seconds 900 -Out "$env:TEMP\cap_sem_internet.txt"
+   ```
+
+2. **Desligue a internet do roteador** (cabo do WAN/modem ou opcao "desativar internet" no painel),
+   **mantendo o Wi-Fi ligado**. Anote a hora.
+3. Espere **5 min**. O aparelho deve continuar amostrando e mantendo o historico local.
+4. **Religue a internet**. Espere mais **5 min** para a recuperacao.
+5. Analise:
+
+   ```powershell
+   Select-String -Path "$env:TEMP\cap_sem_internet.txt" -Pattern 'TB: |getUpdates|MQTT|reconect|falh' |
+      Select-Object -Last 40 | ForEach-Object { $_.Line }
+   ```
+
+**Esperado**:
+
+- falhas de MQTT/Telegram com **backoff crescente** (5 s -> 60 s), sem travar o loop;
+- nenhum reinicio (`banners de boot no log` = 0);
+- `pending.bin` crescendo durante a queda (telemetria enfileirada);
+- depois de religar: reconexao, drenagem da fila (`pending.bin=0 reg`) e nenhuma perda (`gaps=0`);
+- o aviso de FALTA/RETORNO atrasado, se houver, sai **uma vez** ao voltar (nao duplica).
+
+**Anotar**: hora da queda, hora da volta, tempo ate reconectar, `gaps` final.
+
+## Fase 4 - Wi-Fi fora do ar (15 min, opcional mas recomendado)
+
+1. Captura: `.\tools\captura_serial.ps1 -Seconds 600 -Out "$env:TEMP\cap_sem_wifi.txt"`.
+2. **Desligue o Wi-Fi 2.4 GHz** do roteador (a placa nao tem 5 GHz). Espere **3 min**. Religue.
+3. Espere **5 min**.
+
+**Esperado**: `NO_SSID_AVAIL` (ou `WL_NO_SSID_AVAIL`) com retry, **sem** reiniciar a placa, e reconexao
+automatica ao voltar (sem nova gravacao). O monitoramento local continua (`Estado: ...` nos avisos).
+
+---
+
+## Fase 5 - Queda de energia deliberada (5 min)
+
+1. Captura: `.\tools\captura_serial.ps1 -Seconds 240 -Out "$env:TEMP\cap_queda_energia.txt"`.
+2. Com a placa operando normalmente, **desligue a energia** (tirar da tomada/USB). Espere **30 s**.
+3. **Religue** e deixe capturar ate o fim (o ultimo boot fica no log).
+
+**Esperado** no log, depois de religar:
+
+```text
+BOOT: registro #N | execucao anterior: sim (0s, heap ..., rssi 0)
+STATE: ... | boot_reason=1 (Energizacao)
+```
+
+e, no Telegram, o aviso `MoniDG reiniciado (dev DG-01, boot #N)` com `Motivo: Energizacao`, `Rodou: ...`
+da sessao anterior e `Estado:` correto. A fila e o historico devem estar intactos (`gaps=0`).
+
+**Anotar**: numero do boot antes/depois, `Rodou` reportado, `gaps`.
+
+---
+
+## Fase 6 - Regressao de comandos e entradas (15 min)
+
+Com a captura aberta (`.\tools\captura_serial.ps1 -Seconds 900 -Out "$env:TEMP\cap_regressao.txt"`):
+
+| Acao | Esperado |
+|---|---|
+| `/s` no chat | mensagem com `Versao: 1.7.2`, `Hora`, `Estado: rede=.. alim=.. offgrid=.. gerador=..` |
+| `/reboot` no chat | aviso "Comando /reboot recebido", reinicia **uma vez** e nao repete o comando |
+| `/ota` no chat | `MoniDG já está atualizado. Versão: 1.7.2`, sem reiniciar |
+| Jumper GPIO25 -> 3V3 por **10 s** e soltar | **nada** no Telegram (carencia de 15 s) e nenhum LED de FALTA |
+| Jumper GPIO25 -> 3V3 por **40 s** | aviso **FALTA** com o **instante do inicio** (nao o do fim) e sticker de falta |
+| Soltar o jumper | aviso **RETORNO** e linha visual de LEDs; `TG estado` mostra `fallSticker`/`retSticker` novos |
+| `/s` de novo | `Estado: ... rede=0` (ou o estado que o jumper representa) |
+
+**Anotar**: ids das mensagens, `fallSticker`, `retSticker`, `visualFila` (aparecem na linha `TG estado`).
+
+---
+
+## Fase 7 - Fechar a Etapa 13 (10 min)
+
+1. Preencha `docs\ETAPA13_CHECKLIST.md`: troque **PENDENTE** por **PROVADO** (com a data e o numero
+   observado) ou registre a divergencia.
+2. Cole a saida de `.\tools\analisa_ensaio.ps1` na secao 5 do checklist.
+3. Se algo divergiu, **nao** "conserte" a documentacao: anote o que aconteceu.
+4. Commit:
+
+   ```powershell
+   git add -A
+   git commit -m "test(etapa13): ensaio, indisponibilidade de servicos e regressao executados"
+   ```
+
+5. Me avise (ou peca) para consolidar em `docs\TRACEABILITY.md` (secao Etapa 13) e seguir para a
+   **Etapa 14** (encerramento).
+
+---
+
+## Anexo A - Padroes para conferir no log
+
+| O que | Padrao |
+|---|---|
+| reinicio | `MoniDG_ESP32 - ` |
+| motivo do boot | `boot_reason=` |
+| rede/MQTT | `TB: ` / `MQTT` / `reconect` |
+| Telegram | `getUpdates fim ok=` |
+| fila | `pending.bin=` / `gaps=` |
+| bloqueio do loop | `amostragem atrasada` / `maior intervalo entre amostras` |
+| pior heap | `minfree=` / `\| min ` |
+| comandos | `Comando /s recebido` / `/reboot` / `/ota` |
+
+## Anexo B - Como reverter qualquer coisa
+
+| Situacao | Reversao |
+|---|---|
+| Gravou um build de teste e quer o oficial | `pio run -t upload` (o firmware do repo, 1.7.2) |
+| Alterou `include\secrets.h` | `Copy-Item include\secrets.h.bak include\secrets.h` (faca o `.bak` antes) |
+| Quer conferir o que mudou | `git status` / `git diff` |
+| Liberar a porta serial | fechar a janela da captura, ou `Stop-Process -Id <pid>` |
+| OTA de bancada ligado sem querer | `BENCH_OTA_URL` fica `""` no `include\config.h` (valor do repositorio) |
+
+## Anexo C - Registro (preencher a mao)
+
+| Data | Fase | Resultado | Observacoes |
+|---|---|---|---|
+| | 1 - release v1.7.2 publicada | | |
+| | 2 - ensaio 2 h | | |
+| | 3 - sem internet | | |
+| | 4 - sem Wi-Fi | | |
+| | 5 - queda de energia | | |
+| | 6 - comandos/entradas | | |
+
+

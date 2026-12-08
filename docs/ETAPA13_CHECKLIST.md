@@ -63,8 +63,14 @@ Convencoes desta lista:
 
 ## 6. Pendencias para encerrar a Etapa 13
 
-1. Concluir o ensaio de 2 h e extrair as metricas da secao 5.
-2. Simular ThingsBoard e Telegram indisponiveis (build de bancada, revertido depois).
-3. Uma queda de energia deliberada durante operacao normal (tomada), confirmando `boot_reason` e o
-   registro de boot.
-4. Consolidar tudo em `docs/TRACEABILITY.md` (secao Etapa 13) e commitar.
+Executavel sem depender de mim: **`docs/ETAPA13_ROTEIRO_BANCADA.md`** (passo a passo, com comandos,
+resultado esperado e como reverter). Ferramentas de apoio: `tools/captura_serial.ps1` (captura a serial
+por N segundos, com `-Reset` opcional) e `tools/analisa_ensaio.ps1` (extrai as metricas de um log).
+
+1. Concluir o ensaio de 2 h e extrair as metricas da secao 5 (`tools/analisa_ensaio.ps1`).
+2. Publicar a release **v1.7.2** com o asset `dist/MoniDG.bin` (nome exato) e conferir com `/ota`.
+3. Internet fora do ar (ThingsBoard + Telegram) - roteiro, Fase 3.
+4. Wi-Fi fora do ar - roteiro, Fase 4.
+5. Queda de energia deliberada - roteiro, Fase 5.
+6. Regressao de comandos e entradas - roteiro, Fase 6.
+7. Consolidar tudo em `docs/TRACEABILITY.md` (secao Etapa 13) e commitar.
