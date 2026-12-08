@@ -142,3 +142,27 @@ Arquivos portados nesta etapa (`Monitora_DG` -> `MoniDG_ESP32`):
   a cada 60 s. Nao ha fila sendo consumida (isso e da Etapa 9) nem snapshot de boot.
 - O arquivo `/env.tag` (separacao de ambientes de credencial) e as constantes de `tbLogHead`
   pertencem as etapas de credenciais/telemetria e nao foram portados ainda.
+
+### Etapa 6 - evidencia de bancada: upload do filesystem (2026-12-08)
+
+Executado na unidade fisica pela COM8 (CH340); o esptool identificou ESP32-D0WDQ6 rev. v1.0,
+MAC `24:62:ab:f0:71:b4` e flash de 4 MiB.
+
+| Acao | Resultado |
+|---|---|
+| `pio run -t upload --upload-port COM8` | 427.184 B gravados em `0x10000` (slot `app0`), hash verificado |
+| `pio run -t uploadfs --upload-port COM8` | `0x310000`-`0x3EFFFF` apagada e gravada com 917.504 B (896 KiB), hash verificado |
+| Boot na serial | `MoniDG_ESP32 - Etapa 6: persistencia (state.bin + pending.bin)` |
+| Montagem do FS | `[483] boot: FS total=917504 used=16384 livre=901120`; sem `ERRO: falha ao montar LittleFS` |
+| `state.bin` | gravado no primeiro boot (baseline) e carregado no boot seguinte: `STATE: state.bin carregado`, `Estado persistido: rede=0 ...` |
+| `pending.bin` | ausente (nenhuma transicao ocorreu); e criado no primeiro `append` |
+
+Antes deste ensaio o LittleFS nao existia na placa: apenas o firmware tinha sido gravado, a montagem
+falhava e o aparelho rodava sem persistencia - exatamente o cenario que a regra "nunca formatar
+automaticamente" transforma em aviso explicito em vez de perda silenciosa. **A pendencia de bancada
+"upload do FS" esta encerrada**; continuam pendentes queda de energia durante `append`/rename, falta
+de espaco, `state.bin` de tamanho desconhecido, migracao de formato e o ensaio real de OTA/rollback.
+
+Observacao de log: as mensagens `[E][vfs_api.cpp:105] open(): /littlefs/... does not exist, no permits
+for creation` vem do core ESP32 2.0.17 quando `LittleFS.exists()`/`open()` consulta um arquivo ausente
+(`state.tmp`, `pending.tmp`, `pending.bin`). Sao cosmeticas e nao indicam falha de armazenamento.

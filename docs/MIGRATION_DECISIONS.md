@@ -131,5 +131,7 @@ nenhuma delas altera as regras funcionais invariaveis deste projeto.
 - Validacao: `pio run` SUCCESS (426.817 B de 1.572.864 B no slot de 1,5 MiB; RAM 8,2%);
   `pio run -t buildfs` SUCCESS com `littlefs.bin` de 917.504 B (896 KiB); `partitions.bin` decodificado
   confere offsets/subtipos. Harness host: **440 verificacoes, 0 falhas**.
-- Pendente: ensaio de bancada (upload do FS, queda de energia durante `append`/rename, falta de espaco,
-  `state.bin` de tamanho desconhecido, migracao de formato) e o teste real de OTA/rollback.
+- Pendente: ensaio de bancada (queda de energia durante `append`/rename, falta de espaco, `state.bin`
+  de tamanho desconhecido, migracao de formato) e o teste real de OTA/rollback. O upload do FS foi
+  executado na placa real em 2026-12-08 e a montagem/persistencia foram confirmadas pela serial
+  (ver `docs/TRACEABILITY.md`).

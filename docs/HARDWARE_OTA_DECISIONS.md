@@ -96,7 +96,8 @@ campo:
 3. tamanho maximo de firmware aceitavel, validado por build, menor que 1,5 MiB — parcialmente
    verificado na Etapa 6 (426.817 B, 27,1% do slot), faltando o build completo com TLS/MQTT/Telegram;
 4. tabela de particoes testada com upload, OTA, rollback/boot e persistencia LittleFS antes de uso
-   em campo.
+   em campo - **upload e persistencia verificados em 2026-12-08** (ver "Verificacao de bancada da
+   particao de dados"); OTA/rollback seguem pendentes.
 
 **Bloqueio remanescente:** nao ativar tabela OTA/LittleFS nem usar em campo ate capacidade real de
 flash, tamanho do firmware e interface eletrica estarem verificados.
@@ -113,3 +114,15 @@ flash, tamanho do firmware e interface eletrica estarem verificados.
 - Estado do bloqueio: a tabela esta aplicada ao build, mas o conjunto nao deve ir a campo antes do
   ensaio de OTA/rollback em placa e da verificacao da interface eletrica. O paragrafo anterior
   ("Bloqueio remanescente") descreve o estado da Etapa 2 e foi superado por esta secao.
+
+### Verificacao de bancada da particao de dados (2026-12-08)
+
+- Unidade fisica: ESP32-D0WDQ6 rev. v1.0, MAC `24:62:ab:f0:71:b4`, flash de 4 MiB informada pelo
+  esptool na COM8 - o item 1 das pendencias fica atendido para esta unidade.
+- `pio run -t upload`: 427.184 B em `0x10000` (slot `app0`), hash verificado.
+- `pio run -t uploadfs`: apagou e gravou `0x310000`-`0x3EFFFF` com 917.504 B (896 KiB), hash
+  verificado - a regiao reservada pela tabela e realmente alcancavel pela gravacao.
+- Boot na serial: `FS total=917504 used=16384 livre=901120`, sem mensagem de falha de montagem;
+  `state.bin` foi gravado e relido entre resets, confirmando `LittleFS.begin()` na particao `spiffs`.
+- Pendente: OTA/rollback real, corte de energia durante `append`/rename, falta de espaco e
+  comportamento com montagem falha.

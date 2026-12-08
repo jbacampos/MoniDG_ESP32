@@ -15,8 +15,9 @@ O projeto original permanece como referencia e nao deve ser editado por esta mig
   bancada ainda pendentes.
 - Etapa 6: persistencia `state.bin` (temporario + rename) e `pending.bin` (append-only, cabecalho
   `RDG2`, reparo de cauda parcial, migracao de formato legado) sobre o LittleFS do ESP32, com a
-  tabela de particoes aprovada. **Build passou; FS de 896 KiB gerado.** Ensaio de bancada
-  (queda de energia, falta de espaco, montagem falha) ainda pendente.
+  tabela de particoes aprovada. **Build passou; FS de 896 KiB gravado e montado na placa real em
+  2026-12-08** (`pio run -t upload` + `pio run -t uploadfs`; `state.bin` sobreviveu ao reset - ver
+  `docs/TRACEABILITY.md`). Pendente de bancada: queda de energia, falta de espaco, montagem falha.
 - Firmware funcional ainda nao portado: nao ha Wi-Fi, MQTT, Telegram nem OTA.
   `src/main.cpp` e, nesta etapa, um alvo de bancada que persiste cada transicao confirmada.
 - Nenhuma credencial real deve ser copiada para este projeto ou versionada.
@@ -38,6 +39,30 @@ pio run -t uploadfs
 O firmware **nunca** formata o LittleFS automaticamente: se a montagem falhar, a persistencia fica
 desativada, o Serial avisa e o monitoramento dos GPIOs continua. `.pio/` e local a cada computador e
 fica fora do Git (neste ambiente o diretorio de build e `D:\PlatformIO\workspace\build`).
+
+### `uploadfs` e o LittleFS (verificado na bancada)
+
+Gravar so o firmware (`pio run -t upload`) **nao cria** o LittleFS: a particao `spiffs`
+(`0x310000`) fica sem filesystem valido, `LittleFS.begin(false)` falha e o aparelho roda sem
+persistencia (o Serial imprime `ERRO: falha ao montar LittleFS`). O firmware nunca formata sozinho,
+entao o sistema de arquivos tem de ser enviado uma vez:
+
+```text
+pio run -t upload --upload-port COM8
+pio run -t uploadfs --upload-port COM8
+```
+
+- Se aparecer `Could not open COM8 ... PermissionError(13, 'Acesso negado')`, ha um monitor serial
+  aberto segurando a porta (monitor do VS Code/PlatformIO); feche-o e repita.
+- Boot correto depois do `uploadfs` (ESP32-D0WDQ6, 2026-12-08):
+  `[483] boot: FS total=917504 used=16384 livre=901120 | pending=0 reg | head=0 | gaps=0`.
+- As linhas `[E][vfs_api.cpp:105] open(): /littlefs/... does not exist, no permits for creation` vem
+  do proprio core ESP32 (`exists()`/`open()` em arquivo que ainda nao existe). Sao ruido de log, nao
+  falha: `state.bin` e criado no primeiro boot e `pending.bin` no primeiro `append`.
+- `PLATFORMIO_WORKSPACE_DIR=D:\PlatformIO\workspace` manda o build para
+  `D:\PlatformIO\workspace\build\<env>`, e `MoniRes_ESP32` usa o mesmo `[env:esp32dev]`. O PlatformIO
+  limpa o diretorio quando o `project.checksum` muda, mas nao alterne `-t upload` entre os dois
+  projetos sem conferir qual `firmware.bin`/`littlefs.bin` sera gravado.
 
 ## Particoes
 
