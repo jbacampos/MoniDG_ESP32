@@ -31,6 +31,7 @@
 #include "sticker_maint.h"
 #include "tg_commands.h"
 #include "tg_maint.h"
+#include "tg_random.h"
 #include "types.h"
 
 // The getUpdates() parsing tests need ArduinoJson. It is header-only and works on the host, so
@@ -532,6 +533,83 @@ void testResetCauseMapping() {
 
    EXPECT(!noneMapped);
    EXPECT(allDescribed);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Etapa 11 (residuo da Etapa 4): listas preservadas e rotacao do Telegram SEM repeticao no ciclo.
+// ---------------------------------------------------------------------------------------------
+void testTgRotation() {
+   EXPECT(TG_ADJECTIVE_COUNT == 94);
+   EXPECT(TG_FAILURE_VERB_COUNT == 17);
+   EXPECT(TG_RETURN_VERB_COUNT == 17);
+
+   // Nenhuma entrada nula ou vazia nas tres listas.
+   bool noEmpty = true;
+
+   for (size_t i = 0; i < TG_ADJECTIVE_COUNT; ++i) {
+      if (TG_ADJECTIVES[i] == nullptr || TG_ADJECTIVES[i][0] == '\0') {
+         noEmpty = false;
+      }
+   }
+
+   for (size_t i = 0; i < TG_FAILURE_VERB_COUNT; ++i) {
+      if (TG_FAILURE_VERBS[i] == nullptr || TG_FAILURE_VERBS[i][0] == '\0') {
+         noEmpty = false;
+      }
+   }
+
+   for (size_t i = 0; i < TG_RETURN_VERB_COUNT; ++i) {
+      if (TG_RETURN_VERBS[i] == nullptr || TG_RETURN_VERBS[i][0] == '\0') {
+         noEmpty = false;
+      }
+   }
+
+   EXPECT(noEmpty);
+
+   // RNG deterministico (LCG): o teste tem de ser reproduzivel.
+   uint32_t seed = 12345u;
+   auto rng = [&seed](long n) -> long {
+      seed = seed * 1664525u + 1013904223u;
+      return static_cast<long>((seed >> 16) % static_cast<uint32_t>(n));
+   };
+
+   int order[TG_ADJECTIVE_COUNT];
+
+   for (size_t i = 0; i < TG_ADJECTIVE_COUNT; ++i) {
+      order[i] = static_cast<int>(i);
+   }
+
+   size_t position = TG_ADJECTIVE_COUNT; // forca o primeiro embaralhamento
+   bool covered = true;
+
+   for (int cycle = 0; cycle < 8; ++cycle) {
+      bool seen[TG_ADJECTIVE_COUNT] = {false};
+
+      for (size_t k = 0; k < TG_ADJECTIVE_COUNT; ++k) {
+         const int idx = tgNextCycleIndex(order, TG_ADJECTIVE_COUNT, position, rng);
+
+         if (idx < 0 || idx >= static_cast<int>(TG_ADJECTIVE_COUNT) || seen[idx]) {
+            covered = false;
+         } else {
+            seen[idx] = true;
+         }
+      }
+   }
+
+   EXPECT(covered);
+
+   // Uma sequencia longa nunca sai do intervalo valido.
+   bool inRange = true;
+
+   for (int i = 0; i < 500; ++i) {
+      const int idx = tgNextCycleIndex(order, TG_ADJECTIVE_COUNT, position, rng);
+
+      if (idx < 0 || idx >= static_cast<int>(TG_ADJECTIVE_COUNT)) {
+         inRange = false;
+      }
+   }
+
+   EXPECT(inRange);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1229,6 +1307,7 @@ int main() {
    testTimestamps();
    testSessionLifecycle();
    testResetCauseMapping();
+   testTgRotation();
    testContradictions();
    testVisualQueue();
    testVisualSendDecision();

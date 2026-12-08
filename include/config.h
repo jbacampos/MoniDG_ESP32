@@ -197,3 +197,13 @@ constexpr uint16_t TELEGRAM_MAX_STEP_ATTEMPTS = 20;
 // Rede de seguranca do poll de comandos: uma fase parada por muito tempo deixa de bloquear
 // getUpdates().
 constexpr uint32_t TELEGRAM_PHASE_STUCK_MS = 120000UL;
+
+// -----------------------------------------------------------------------------
+// Registro de reinicios em NVS (Etapa 11, padrao do MoniRes)
+//
+// O checkpoint (uptime, heap livre/minimo e RSSI) e' regravado de tempos em tempos na NVS (~20 B por
+// commit). No boot seguinte ele alimenta a linha "Rodou ..." do aviso de boot. NVS e nao LittleFS
+// porque o LittleFS apagaria um bloco de 4 KiB por gravacao; este intervalo custa 288 commits/dia.
+// -----------------------------------------------------------------------------
+
+constexpr uint32_t BOOT_RECORD_CHECKPOINT_MS = 300000UL; // 5 min

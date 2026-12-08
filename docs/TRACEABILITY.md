@@ -601,6 +601,78 @@ existiam em `PersistedState` (types.h, copiado identico).
   caminho do aviso esta marcado no codigo.
 
 
+## Etapa 11 - notificacoes, stickers e linha visual (completa)
+
+Escopo do plano: adaptar a execucao das fases persistidas, retentativas e IDs de mensagem **sem mudar a
+politica funcional**: FALTA apaga os stickers do ciclo anterior, envia Oliver, persiste o ID e envia o
+texto; RETORNO envia Huno sem apagar/substituir FALTA, persiste o ID e envia o texto; textos nunca sao
+apagados; as operacoes retomam apos reboot. Preservar a fila visual, a manutencao de stickers/textos e a
+retencao dos avisos, com os mesmos tratamentos de falha. A fatia 11a (aviso de boot) ja foi registrada
+acima; esta secao fecha o restante.
+
+### Arquivos
+
+| Arquivo | Origem | Situacao |
+|---|---|---|
+| `include/telegram_notifier.h` | `Monitora_DG` | copia **identica** (`47C20A80...`) |
+| `src/telegram_notifier.cpp` | `Monitora_DG` | adaptado (5 deltas, todos de plataforma/build) |
+| `include/tg_random.h` | **novo** | listas (94/17/17) + Fisher-Yates extraidos para logica compartilhada |
+| `include/boot_record.h` | `MoniRes_ESP32` | copia **identica** |
+| `src/boot_record.cpp` | `MoniRes_ESP32` | adaptado (1 delta: namespace NVS) |
+| `src/main.cpp` | adaptado | `enqueueVisual`, `visualLine`, `serviceVisualNotice`, `stickerAttemptEdit`, `stickerSlotStep`, `serviceStickerMaint`, `notifier` no caminho das transicoes e diagnostico `TG estado` |
+| `include/config.h` | novo conteudo | `BOOT_RECORD_CHECKPOINT_MS` (5 min) |
+| `test/host/test_logic.cpp` | acrescimo | `testTgRotation()` (6 verificacoes) |
+
+### Deltas registrados
+
+1. `telegram_notifier.cpp`: `#include <ESP8266WiFi.h>` -> `<WiFi.h>`.
+2. `randomSeed(ESP.getCycleCount() ^ micros())` -> `randomSeed(esp_random() ^ micros())`: o ESP32 tem RNG
+   de hardware, que e' melhor fonte para o mesmo fim (embaralhar as listas).
+3. `buildShortText()`: `when[40]` -> `when[24]` e truncamento **explicito** para o campo de 44 bytes
+   (`%.*s`). O toolchain do ESP32 avisa sobre `snprintf` que trunca em silencio; o do ESP8266 nao avisava.
+   Nenhuma mudanca de comportamento no caso normal.
+4. **Listas e Fisher-Yates extraidos** para `include/tg_random.h` (puro, RNG injetado por template): fecha
+   a pendencia de aceite da Etapa 4 ("falta extrair para logica compartilhada + teste") e permite provar no
+   host que **nao ha repeticao dentro do ciclo**. O conteudo das 94/17/17 entradas e' o mesmo, com
+   `static_assert` de tamanho e um teste que percorre 8 ciclos completos.
+5. `boot_record.cpp`: namespace NVS `monrst` (MoniRes) -> `monidg`, para nao compartilhar contador com o
+   outro firmware no mesmo chip.
+
+### Build
+
+| Item | Valor |
+|---|---|
+| `pio run` | **SUCCESS**, zero warnings |
+| Flash | **1.017.513 B de 1.572.864 B (64,7% do slot)** |
+| RAM | **49.228 B de 327.680 B (15,0%)** |
+| Harness host | **525 verificacoes, 0 falhas** (519 + 6 da rotacao) |
+
+### Evidencia de bancada (2026-12-08, chat de teste)
+
+| Ensaio | Resultado |
+|---|---|
+| RETORNO reconstruido no boot (CASE C) | `sendSticker chat_id=-5556602858 result.message_id=818 date=1796755140`, `SEND_RET resultado=OK`, `TEXT_RET resultado=OK message_id=819` |
+| FALTA com janela de graca | queda as `33305`, FALTA confirmada as `48309` com `ts=1796755162` (**o instante original da queda**, nao o fim da graca) |
+| Sequencia FALTA completa | `DEL_OLD` (apagou o sticker anterior), `SEND_FALL` e `TEXT_FALL`; estado final `fallSticker=822` |
+| RETORNO seguinte | `retSticker=825` (Huno sem apagar/substituir o FALTA) |
+| Estado persistido | `TG estado: fase=none pending=0 notified=1 force=0 faseStuck=0 fallSticker=822 retSticker=825 visualFila=0 (perdidos=0) bootMsg=831 visualMsg=832` |
+| Linha visual (LEDs) | `LEDs enviados rede=1 alim_rede=1 offgrid=0 gerador=0 id=832`, sempre `silent=1`, com Model B (`LEDs antigos apagados`) |
+| Registro de boot (NVS) | `BOOT: registro #3 | execucao anterior: sim (0s, heap 241660, min 241356, rssi 0)` |
+| Rotacao sem repeticao | 8 ciclos de 94 qualidades sem nenhum indice repetido (host) |
+
+### Limitacoes registradas
+
+- **Manutencao de 36 h nao exercitada ao vivo** (levaria 36 h). A politica pura esta coberta pelo harness
+  (`testStickerPolicy`, `testStickerFlow`) e o caminho de rede usa as mesmas funcoes de delecao/edicao ja
+  validadas aqui.
+- **"Rodou 0s"** nos ensaios: o checkpoint e' de 5 min e cada execucao durou menos. Depois de uma execucao
+  mais longa o aviso mostra as horas/minutos reais.
+- **Retomada apos reboot fase a fase** nao foi ensaiada uma a uma; cada passo e' persistido (`saveState`)
+  e as transformacoes da fila/estado tem teste host, mas o ensaio de reboot em cada fase fica pendente.
+- `minfree` do heap chegou a ~110 KB com Telegram + ThingsBoard ativos (folga confortavel, mas e' o numero
+  a acompanhar antes da Etapa 12).
+
+
 Convencao de fim de linha e verificacao por hash. Os arquivos criados nesta migracao
 (`include/config.h`, `src/main.cpp`, `src/input_monitor.*`, docs) usam CRLF; os arquivos **copiados** das
 origens mantem os bytes originais - e eles nao sao todos LF (`types.h`, `tb_queue.h`, `time_source.h` e

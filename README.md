@@ -41,8 +41,14 @@ O projeto original permanece como referencia e nao deve ser editado por esta mig
   (a anterior é apagada) e informações básicas inspiradas no MoniRes: aparelho, firmware, motivo, rede
   (IP/RSSI), heap, hora e os 4 estados. **Validado em placa em 2026-12-08** (`id=811` e depois `id=812`,
   com a anterior apagada). Retentativa com backoff 3→60 s e abandono em erro fatal.
-- Firmware funcional ainda nao portado: linha visual, stickers Oliver/Huno (fases persistidas), manutencao
-  de stickers/textos (resto da Etapa 11) e OTA (Etapa 12).
+- Etapa 11: **completa**. Notificações FALTA/RETORNO com fases persistidas (DEL_OLD → SEND_FALL →
+  TEXT_FALL / SEND_RET → TEXT_RET), stickers Oliver/Huno, textos nunca apagados, fila visual (linha de
+  LEDs silenciosa com retenção "Model B"), manutenção de stickers em 36 h / 48 h e registro de boot em NVS
+  ("Rodou …"). As listas e o Fisher–Yates foram extraídos para `include/tg_random.h` e agora têm teste host
+  (**nenhuma repetição dentro do ciclo**), fechando a pendência da Etapa 4. **Validado em placa em
+  2026-12-08**: RETORNO reconstruído no boot + FALTA com a janela de 15 s preservando o instante original,
+  com `fallSticker=822` e `retSticker=825` no estado final.
+- Firmware funcional ainda nao portado: **OTA (Etapa 12)**.
   `src/main.cpp` continua sendo um alvo de bancada, mas ja com a cadeia completa de dados.
 - Nenhuma credencial real deve ser copiada para este projeto ou versionada - ver "Credenciais".
 

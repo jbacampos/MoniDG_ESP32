@@ -262,3 +262,27 @@ nenhuma delas altera as regras funcionais invariaveis deste projeto.
 - Pendente nesta etapa: linha visual (VisualQueue), stickers Oliver/Huno com fases persistidas,
   manutencao de stickers/textos e o "Rodou Xh Ym" do MoniRes (exigiria um registro de boot persistido).
 
+
+## Etapa 11 — notificacoes, stickers e linha visual (completa)
+
+- **Politica funcional intacta**: FALTA = DEL_OLD (apaga os stickers do ciclo anterior) -> SEND_FALL
+  (Oliver) -> persiste o ID -> TEXT_FALL; RETORNO = SEND_RET (Huno, sem apagar/substituir o FALTA) ->
+  persiste o ID -> TEXT_RET. Textos **nunca** sao apagados, e cada passo e' persistido antes do seguinte,
+  entao um reboot retoma a fase. O `notifier` (classe copiada) nao teve nenhuma regra alterada.
+- **Listas e Fisher-Yates extraidos** para `include/tg_random.h`: fecha a pendencia de aceite da Etapa 4
+  ("sem duplicacao") e torna a regra "nenhuma repeticao dentro do ciclo" testavel no host (8 ciclos de 94
+  verificados). O RNG entra por parametro no header puro; o firmware passa `random()`, o ESP32 semeia com
+  `esp_random()` (RNG de hardware) em vez de `ESP.getCycleCount()`.
+- **Fila visual preservada**: toda transicao confirmada enfileira o snapshot do INSTANTE da transicao;
+  a linha e' enviada em ordem cronologica, sempre `silent=1` (nunca toca o grupo) e com retencao "Model
+  B" (a anterior e' apagada depois de a nova ser confirmada). Uma sequencia FALTA/RETORNO em andamento
+  apenas ADIA os envios.
+- **Manutencao de stickers**: 36 h -> exclui o sticker e simplifica o texto; 48 h sem sucesso -> desiste
+  (a API nao exclui mais); recusa permanente descarta o id em vez de travar o caminho do Telegram. Tudo em
+  tempo absoluto (epoch), nunca `millis()`.
+- **Registro de boot (NVS)**: `boot_record` do MoniRes, namespace `monidg`, checkpoint a cada 5 min. Da o
+  "Rodou ..." do aviso de boot e o contador de boots. NVS e nao LittleFS por desgaste (~20 B por commit).
+- **Diagnostico**: a linha `TG estado` do log periodico expoe fase, ids de sticker, fila visual e ids de
+  mensagem - e' o que prova que uma sequencia terminou (`fase=none`).
+- Pendente: ensaio de manutencao ao vivo (exige 36 h) e reboot fase a fase.
+

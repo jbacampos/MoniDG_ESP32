@@ -6,6 +6,7 @@
 #include <stdio.h>
 #include <sys/time.h>
 
+#include "boot_record.h"
 #include "boot_reason.h"
 #include "config.h"
 #include "credentials.h"
@@ -14,9 +15,12 @@
 #include "session_lifecycle.h"
 #include "state_store.h"
 #include "status_msg.h"
+#include "sticker_maint.h"
 #include "tb_queue.h"
 #include "telegram.h"
+#include "telegram_notifier.h"
 #include "telemetry.h"
+#include "tg_maint.h"
 #include "time_source.h"
 #include "types.h"
 #include "wifi_manager.h"
@@ -63,6 +67,7 @@ TbQueue tbQueue;
 WiFiManager wifi;
 Telemetry telemetry;
 Telegram telegram;
+TelegramNotifier notifier;
 
 PersistedState persisted{};
 
@@ -103,6 +108,30 @@ uint16_t tgRetryAttempts = 0;
 // Boot notice state (RAM only): sent once per boot; abandoned when the failure is permanent.
 bool bootTextSent = false;
 bool bootNoticeAbandoned = false;
+
+// The four "LEDs" of the visual line, in the fixed order: rede disponivel, alimentacao pela rede,
+// offgrid, gerador. Off = white circle. Identical code points to the origin.
+constexpr char LED_REDE_ON[] = "\xF0\x9F\x9F\xA2";      // 🟢 rede disponivel
+constexpr char LED_ALIM_REDE_ON[] = "\xF0\x9F\x94\xB5"; // 🔵 alimentacao pela rede
+constexpr char LED_OFFGRID_ON[] = "\xF0\x9F\x9F\xA1";   // 🟡 alimentacao pelo offgrid
+constexpr char LED_GERADOR_ON[] = "\xF0\x9F\x94\xB4";   // 🔴 alimentacao pelo gerador
+constexpr char LED_OFF[] = "\xE2\x9A\xAA";              // ⚪ estado OFF/inativo
+
+// Visual line dedup: the LAST line actually sent and whether one was ever sent. RAM only; used only
+// to avoid enqueuing a duplicate when nothing happened (never to suppress a queued transition).
+bool visualStateKnown = false;
+PowerState lastVisualState{};
+
+// Defined after saveState(); declared here because the transition/grace/bootstrap paths enqueue
+// snapshots of the state at the instant of the event.
+void enqueueVisual(const PowerState &s);
+
+// Boot record (NVS, MoniRes pattern): what the PREVIOUS run looked like (uptime/heap/RSSI at the last
+// checkpoint) and how many boots the device already had. Written once per boot + one checkpoint every
+// BOOT_RECORD_CHECKPOINT_MS, never in the hot path.
+LastRun lastRun{};
+uint32_t bootCount = 0;
+uint32_t lastBootCheckpoint = 0;
 // True when state.bin was loaded, i.e. the persisted stamps belong to a PREVIOUS session and must
 // be demoted before anything can try to resolve them.
 bool haveState = false;
@@ -512,6 +541,10 @@ void serviceRedeFailGrace() {
    // redeFailState is the snapshot of the fall instant, taken before the ATS transferred the load;
    // redeFailStarted is that same instant. The two always describe the same moment.
    enqueue(redeFailState, persisted.redeFailStarted);
+   notifier.onRedeTransition(persisted.redeFailStarted);
+   // A confirmed FALTA is a real transition: its snapshot (the state AT the fall instant) is queued
+   // for the visual line, in chronological order.
+   enqueueVisual(redeFailState);
    saveState();
 }
 
@@ -560,7 +593,16 @@ void handleTransition(const PowerState &current, const Timestamp &ts) {
    }
 
    enqueue(current, ts);
+   enqueueVisual(current); // the confirmed transition snapshot (state at this instant)
    persisted.power = current;
+
+   if (redeChanged) {
+      Serial.printf("[%lu] TG: TRANSICAO rede=%d ts kind=%s value=%u\n", static_cast<unsigned long>(millis()), current.redeDisponivel ? 1 : 0,
+                    tsKindText(ts.kind), static_cast<unsigned>(ts.value));
+
+      notifier.onRedeTransition(ts);
+   }
+
    saveState();
    printStorage("pos-transicao");
 }
@@ -740,7 +782,7 @@ void reconcileBoot() {
 
    if (hasReconstruction) {
       enqueue(actual, reconstructed);
-      // Etapa 11: notifier.onBootReturnReconstruction(reconstructed).
+      notifier.onBootReturnReconstruction(reconstructed);
    }
 
    if (actual.redeDisponivel) {
@@ -1016,12 +1058,25 @@ String buildBootMessage() {
 
    const PowerState &s = inputs.state();
 
+   // "Rodou" comes from the NVS boot record: the uptime/heap/RSSI of the PREVIOUS run at its last
+   // checkpoint (MoniRes pattern). Without a previous record the line says so instead of lying.
+   char ran[80];
+
+   if (lastRun.valid) {
+      const uint32_t totalMin = lastRun.uptimeS / 60UL;
+      snprintf(ran, sizeof(ran), "%luh %02lum, heap %uk (min %uk), RSSI %d", static_cast<unsigned long>(totalMin / 60UL),
+               static_cast<unsigned long>(totalMin % 60UL), static_cast<unsigned>(lastRun.freeHeap / 1024U),
+               static_cast<unsigned>(lastRun.minFreeHeap / 1024U), static_cast<int>(lastRun.rssi));
+   } else {
+      snprintf(ran, sizeof(ran), "primeira execucao registrada");
+   }
+
    snprintf(line, sizeof(line),
-            "MoniDG reiniciado (dev %s)\nFirmware: %s\nMotivo: %s\nRede: %s (%d dBm)\nHeap: %uk livre, min %uk\nHora: %s\n"
-            "Estado: rede=%d alim=%d offgrid=%d gerador=%d",
-            DEVICE_ID, FIRMWARE_VERSION, rebootReasonDescription(bootReasonCode), wifi.localIp().c_str(), static_cast<int>(wifi.rssi()),
-            static_cast<unsigned>(ESP.getFreeHeap() / 1024U), static_cast<unsigned>(ESP.getMinFreeHeap() / 1024U), when, s.redeDisponivel ? 1 : 0,
-            s.alimentacaoRede ? 1 : 0, s.alimentacaoOffgrid ? 1 : 0, s.alimentacaoGerador ? 1 : 0);
+            "MoniDG reiniciado (dev %s, boot #%lu)\nFirmware: %s\nMotivo: %s\nRodou: %s\nRede: %s (%d dBm)\nHeap: %uk livre, min %uk\n"
+            "Hora: %s\nEstado: rede=%d alim=%d offgrid=%d gerador=%d",
+            DEVICE_ID, static_cast<unsigned long>(bootCount), FIRMWARE_VERSION, rebootReasonDescription(bootReasonCode), ran, wifi.localIp().c_str(),
+            static_cast<int>(wifi.rssi()), static_cast<unsigned>(ESP.getFreeHeap() / 1024U), static_cast<unsigned>(ESP.getMinFreeHeap() / 1024U), when,
+            s.redeDisponivel ? 1 : 0, s.alimentacaoRede ? 1 : 0, s.alimentacaoOffgrid ? 1 : 0, s.alimentacaoGerador ? 1 : 0);
 
    return String(line);
 }
@@ -1085,6 +1140,7 @@ void serviceBootNotice() {
                     rebootReasonDescription(bootReasonCode), static_cast<long>(messageId));
 
       // Etapa 11: enqueueVisual(inputs.state()) - the visual line follows the boot text.
+      enqueueVisual(inputs.state());
       if (persisted.bootDeletePendingId != 0) {
          if (resolvePendingDelete(persisted.bootDeletePendingId, "notificacao de boot anterior")) {
             persisted.bootDeletePendingId = 0;
@@ -1105,6 +1161,285 @@ void serviceBootNotice() {
                     static_cast<unsigned long>(millis()), telegram.lastErrorCode());
    } else {
       telegramRetrySchedule("aviso de boot");
+   }
+}
+
+
+// Queues one confirmed electrical transition for the visual line. `s` is the state AT the transition
+// instant (captured by the caller), so the line reflects that instant and not the state at the moment
+// it is finally sent. Persisted, so a reboot never loses a confirmed transition. The only suppression
+// is a duplicate of the last line sent when NOTHING is pending: a confirmed change that returns to a
+// previous value is still queued.
+void enqueueVisual(const PowerState &s) {
+   if (persisted.visualQueue.empty() && visualStateKnown && samePowerState(s, lastVisualState)) {
+      return;
+   }
+
+   if (!persisted.visualQueue.push(s)) {
+      Serial.printf("[%lu] TG: fila visual cheia; transicao mais antiga coalescida (dropped=%u)\n", static_cast<unsigned long>(millis()),
+                    static_cast<unsigned>(persisted.visualQueue.dropped));
+   }
+
+   saveState();
+}
+
+// One line with the four LEDs, in the fixed order: rede disponivel, alimentacao pela rede, offgrid,
+// gerador. A dim signal is the white circle, a single ASCII space between them, no text, no labels,
+// no line break.
+String visualLine(const PowerState &s) {
+   char line[24]; // 4 LEDs (3-4 bytes each) + 3 spaces + NUL
+
+   snprintf(line, sizeof(line), "%s %s %s %s", s.redeDisponivel ? LED_REDE_ON : LED_OFF, s.alimentacaoRede ? LED_ALIM_REDE_ON : LED_OFF,
+            s.alimentacaoOffgrid ? LED_OFFGRID_ON : LED_OFF, s.alimentacaoGerador ? LED_GERADOR_ON : LED_OFF);
+
+   return String(line);
+}
+
+// Sends ONE visual line per pass when Telegram is free. The line reflects a queued confirmed transition
+// (the state captured at that transition). A FALTA/RETORNO sequence in flight (tgPhase != NONE) merely
+// DEFERS the sends: the queue keeps every confirmed transition, sent in chronological order once the
+// sequence finished.
+//
+// Exactly one visual message is kept (Model B): the previous one is deleted only AFTER the new one was
+// confirmed (its id is persisted first). A pending replacement deletion is resolved first and blocks the
+// next line only on a TRANSIENT failure (a permanent refusal drops the id).
+void serviceVisualNotice() {
+   // A boot notice permanently refused by the API means the bot cannot post at all: the LED line is
+   // not attempted either (it would only repeat the same doomed request).
+   if (bootNoticeAbandoned) {
+      return;
+   }
+
+   if (!bootTextSent || !wifi.connected() || telegramCredentialsPending()) {
+      return;
+   }
+
+   if (telegramRetryWaiting()) {
+      return; // a previous failure is still backing off
+   }
+
+   if (persisted.tgPhase != TG_PHASE_NONE) {
+      return; // never interleave with the FALTA/RETORNO sequence
+   }
+
+   if (persisted.visualDeletePendingId != 0) {
+      if (resolvePendingDelete(persisted.visualDeletePendingId, "LEDs antigos")) {
+         persisted.visualDeletePendingId = 0;
+         saveState();
+
+         Serial.printf("[%lu] TG: LEDs antigos apagados (pendente)\n", static_cast<unsigned long>(millis()));
+      } else {
+         telegramRetrySchedule("LEDs antigos");
+         return; // keep the id persisted and retry before sending a new line
+      }
+   }
+
+   const VisualSendKind kind = visualNextSend(persisted.visualQueue.empty());
+
+   if (kind == VisualSendKind::None) {
+      return;
+   }
+
+   const PowerState line = *persisted.visualQueue.front();
+
+   int32_t messageId = 0;
+
+   // The LED state line is ALWAYS posted silently: it must never ring the group.
+   if (telegram.sendText(visualLine(line), messageId, true) && messageId > 0) {
+      telegramRetryClear();
+
+      const int32_t previousId = persisted.lastVisualMessageId;
+
+      // Persist the new id and the previous one BEFORE deleting: a failure between the two steps can
+      // never lose the current visual state.
+      persisted.lastVisualMessageId = messageId;
+      persisted.visualDeletePendingId = (previousId > 0 && previousId != messageId) ? previousId : 0;
+
+      persisted.visualQueue.pop();
+
+      saveState();
+
+      lastVisualState = line;
+      visualStateKnown = true;
+
+      Serial.printf("[%lu] TG: LEDs enviados rede=%d alim_rede=%d offgrid=%d gerador=%d id=%ld pendentes=%u\n", static_cast<unsigned long>(millis()),
+                    line.redeDisponivel ? 1 : 0, line.alimentacaoRede ? 1 : 0, line.alimentacaoOffgrid ? 1 : 0, line.alimentacaoGerador ? 1 : 0,
+                    static_cast<long>(messageId), static_cast<unsigned>(persisted.visualQueue.count));
+
+      if (persisted.visualDeletePendingId != 0) {
+         if (resolvePendingDelete(persisted.visualDeletePendingId, "LEDs antigos")) {
+            persisted.visualDeletePendingId = 0;
+            saveState();
+
+            Serial.printf("[%lu] TG: LEDs antigos apagados\n", static_cast<unsigned long>(millis()));
+         } else {
+            Serial.printf("[%lu] TG: LEDs antigos: apagar falhou id=%ld\n", static_cast<unsigned long>(millis()),
+                          static_cast<long>(persisted.visualDeletePendingId));
+            telegramRetrySchedule("LEDs antigos");
+         }
+      }
+   } else if (telegram.lastErrorFatal()) {
+      bootNoticeAbandoned = true;
+      Serial.printf("[%lu] TG: LEDs abandonados neste boot (error_code=%d sem recuperacao possivel)\n", static_cast<unsigned long>(millis()),
+                    telegram.lastErrorCode());
+   } else {
+      // Transient: the queued snapshots are KEPT and retried later (never discarded here).
+      telegramRetrySchedule("LEDs");
+   }
+}
+
+
+// Absolute Unix time (seconds); 0 when no absolute clock exists yet (the maintenance windows are
+// absolute-time based, so it simply waits for NTP).
+uint32_t absoluteNow() {
+   if (timeSource.synced()) {
+      return timeSource.now().value;
+   }
+
+   return 0;
+}
+
+// Attempts the text simplification of one sticker event (a current slot or a queued job).
+// Returns true when it acted.
+bool stickerAttemptEdit(StickerEvent &job, uint32_t nowEpoch) {
+   if (job.textId <= 0) {
+      job.state = static_cast<uint8_t>(StickerMaintState::Done); // nothing to edit
+      return true;
+   }
+
+   const Telegram::EditResult r = telegram.editMessageText(job.textId, String(job.shortText));
+
+   if (r != Telegram::EditResult::Failed) {
+      // Edited / already carries the substitute text / nothing to edit: done.
+      job.state = static_cast<uint8_t>(StickerMaintState::Done);
+      job.nextAttemptEpoch = 0;
+
+      Serial.printf("[%lu] TG: sticker: texto simplificado id=%ld resultado=%d\n", static_cast<unsigned long>(millis()),
+                    static_cast<long>(job.textId), static_cast<int>(r));
+      return true;
+   }
+
+   // Transient: retry in STICKER_RETRY_S, never before the API asks.
+   uint32_t wait = STICKER_RETRY_S;
+
+   if (telegram.lastRetryAfterSeconds() > wait) {
+      wait = telegram.lastRetryAfterSeconds();
+   }
+
+   job.nextAttemptEpoch = nowEpoch + wait;
+
+   Serial.printf("[%lu] TG: sticker: edicao falhou (transitorio); nova tentativa em %us\n", static_cast<unsigned long>(millis()),
+                 static_cast<unsigned>(wait));
+   return true;
+}
+
+// One delete-or-edit step for a current FALTA/RETORNO slot. Returns true when it acted.
+bool stickerSlotStep(StickerEvent &slot, const char *label, uint32_t nowEpoch) {
+   const StickerAction action = stickerDecide(static_cast<StickerMaintState>(slot.state), slot.sentEpoch, slot.nextAttemptEpoch, nowEpoch);
+
+   if (action == StickerAction::None) {
+      return false;
+   }
+
+   if (action == StickerAction::GiveUp) {
+      slot.state = static_cast<uint8_t>(StickerMaintState::Expired);
+      Serial.printf("[%lu] TG: %s: janela de 48h vencida sem exclusao do sticker; desistindo\n", static_cast<unsigned long>(millis()), label);
+      return true;
+   }
+
+   if (action == StickerAction::Edit) {
+      return stickerAttemptEdit(slot, nowEpoch);
+   }
+
+   // Delete the sticker (the 36 h window is open).
+   slot.state = static_cast<uint8_t>(StickerMaintState::DeletePending);
+
+   if (slot.stickerId <= 0) {
+      // Nothing to delete: the text simplification is owed.
+      slot.state = static_cast<uint8_t>(StickerMaintState::EditPending);
+      slot.nextAttemptEpoch = 0;
+      return true;
+   }
+
+   const Telegram::DeleteResult r = telegram.deleteMessage(slot.stickerId);
+
+   if (r == Telegram::DeleteResult::Failed) {
+      uint32_t wait = STICKER_RETRY_S;
+
+      if (telegram.lastRetryAfterSeconds() > wait) {
+         wait = telegram.lastRetryAfterSeconds();
+      }
+
+      slot.nextAttemptEpoch = nowEpoch + wait;
+
+      Serial.printf("[%lu] TG: %s: exclusao falhou (transitorio); nova tentativa em %us\n", static_cast<unsigned long>(millis()), label,
+                    static_cast<unsigned>(wait));
+      return true;
+   }
+
+   if (r == Telegram::DeleteResult::Impossible) {
+      // Telegram will never delete it: the sticker stays and its text is NOT simplified.
+      slot.state = static_cast<uint8_t>(StickerMaintState::Expired);
+      slot.stickerId = 0;
+      slot.nextAttemptEpoch = 0;
+
+      Serial.printf("[%lu] TG: %s: exclusao impossivel; sticker permanece (sem simplificacao do texto)\n", static_cast<unsigned long>(millis()),
+                    label);
+      return true;
+   }
+
+   // Deleted / NotFound: the sticker is gone and the text simplification is owed.
+   slot.state = static_cast<uint8_t>(StickerMaintState::EditPending);
+   slot.stickerId = 0;
+   slot.nextAttemptEpoch = 0;
+
+   Serial.printf("[%lu] TG: %s: sticker resolvido; edicao do texto pendente\n", static_cast<unsigned long>(millis()), label);
+   return true;
+}
+
+// Sticker maintenance: deletes the FALTA/RETORNO stickers at 36 h and simplifies the associated texts
+// once a sticker is gone. Runs at most one action per pass, only when no FALTA/RETORNO sequence is in
+// flight and Telegram is free, so it never blocks the visual queue, ThingsBoard, /reboot, /ota or new
+// transitions.
+void serviceStickerMaint() {
+   if (!wifi.connected() || telegramCredentialsPending()) {
+      return;
+   }
+
+   if (persisted.tgPhase != TG_PHASE_NONE) {
+      return;
+   }
+
+   if (telegramRetryWaiting()) {
+      return; // a send is backing off; do not add requests
+   }
+
+   const uint32_t nowEpoch = absoluteNow();
+
+   if (nowEpoch == 0) {
+      return; // the windows need absolute time
+   }
+
+   bool acted = false;
+
+   if (stickerSlotStep(persisted.fallMaint, "FALTA", nowEpoch)) {
+      acted = true;
+   } else if (stickerSlotStep(persisted.returnMaint, "RETORNO", nowEpoch)) {
+      acted = true;
+   } else {
+      StickerEvent *job = persisted.editQueue.front();
+
+      if (job != nullptr && stickerAttemptEdit(*job, nowEpoch)) {
+         if (job->state == static_cast<uint8_t>(StickerMaintState::Done)) {
+            persisted.editQueue.pop();
+         }
+
+         acted = true;
+      }
+   }
+
+   if (acted) {
+      saveState();
    }
 }
 
@@ -1172,7 +1507,20 @@ void setup() {
                     TEST_MODE ? "TESTE" : "PRODUCAO");
    } else {
       telegram.begin(persisted.tgUpdateOffset);
+      // Etapa 11: the notifier owns the FALTA/RETORNO phases (persisted), the message texts and the
+      // adjective/verb rotation. It reuses the same state image, so a reboot resumes the phase.
+      notifier.begin(&telegram, &stateStore, &persisted);
    }
+
+   // Boot record (NVS): reads what the PREVIOUS run looked like and re-arms the checkpoint of this
+   // one. A failure only disables the diagnostic - it never blocks the boot.
+   if (boot_record::begin(ESP.getFreeHeap(), ESP.getMinFreeHeap(), lastRun, bootCount)) {
+      Serial.printf("BOOT: registro #%lu | execucao anterior: %s (%lus, heap %u, min %u, rssi %d)\n", static_cast<unsigned long>(bootCount),
+                    lastRun.valid ? "sim" : "nao", static_cast<unsigned long>(lastRun.uptimeS), static_cast<unsigned>(lastRun.freeHeap),
+                    static_cast<unsigned>(lastRun.minFreeHeap), static_cast<int>(lastRun.rssi));
+   }
+
+   lastBootCheckpoint = millis();
 
    inputs.begin();
 
@@ -1297,13 +1645,38 @@ void loop() {
    // loop so nothing it does can delay the sampling above.
    handleTelegramCommands(now);
 
+   // Etapa 11: FALTA/RETORNO sequence (one step per pass), then the visual LED line, then the sticker
+   // maintenance at 36 h. Each one checks by itself whether Telegram is free and the state allows it.
+   if (!telegramCredentialsPending()) {
+      notifier.update();
+   }
+
    // Etapa 11a: exactly one boot notice per boot, sent as soon as Telegram is reachable.
    serviceBootNotice();
+
+   serviceVisualNotice();
+   serviceStickerMaint();
+
+   // Boot-record checkpoint every BOOT_RECORD_CHECKPOINT_MS (NVS, ~20 B per commit): it is the
+   // "Rodou ..." figure of the NEXT boot notice and the boot counter of /s.
+   if (static_cast<uint32_t>(now - lastBootCheckpoint) >= BOOT_RECORD_CHECKPOINT_MS) {
+      lastBootCheckpoint = now;
+      boot_record::checkpoint(now / 1000UL, ESP.getFreeHeap(), ESP.getMinFreeHeap(), static_cast<int16_t>(wifi.rssi()));
+   }
 
    if (static_cast<uint32_t>(now - lastDiag) >= STORAGE_DIAG_MS) {
       lastDiag = now;
       printWifi("diagnostico");
       printStorage("diagnostico");
+      // Telegram state (diagnostic): the persisted phase, the ids the notifier is tracking and the
+      // visual queue. This is what proves a sequence finished (phase=none) and which stickers exist.
+      Serial.printf("[%lu] TG estado: fase=%s pending=%d notified=%d force=%d faseStuck=%d fallSticker=%ld retSticker=%ld visualFila=%u "
+                    "(perdidos=%u) bootMsg=%ld visualMsg=%ld\n",
+                    static_cast<unsigned long>(millis()), phaseName(persisted.tgPhase), persisted.tgPending ? 1 : 0, persisted.tgNotifiedRede ? 1 : 0,
+                    persisted.tgForceNotify ? 1 : 0, tgPhaseStuck ? 1 : 0, static_cast<long>(persisted.lastFallStickerId),
+                    static_cast<long>(persisted.lastReturnStickerId), static_cast<unsigned>(persisted.visualQueue.count),
+                    static_cast<unsigned>(persisted.visualQueue.dropped), static_cast<long>(persisted.lastBootMessageId),
+                    static_cast<long>(persisted.lastVisualMessageId));
       Serial.printf("[%lu] LOOP: maior intervalo entre amostras = %lums (nominal %ums)\n", static_cast<unsigned long>(millis()),
                     static_cast<unsigned long>(maxSampleGap), static_cast<unsigned>(INPUT_SAMPLE_MS));
    }
