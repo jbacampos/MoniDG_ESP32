@@ -364,7 +364,8 @@ o `/s`; (d) `/help | /h` nos mesmos moldes do `MoniRes_ESP32`.
 | Build | `SUCCESS`, 0 warnings, Flash 1.064.109 B (67,7%), RAM 51.208 B (15,6%); `dist/MoniDG.bin` = **1.070.688 B** (MD5 `047f9dde...`) |
 
 **A confirmar em placa (1.7.7)**: `/help` no chat de teste; `/ota` (deve dizer que já está atualizado) e
-`/ota force` (deve reinstalar a mesma versão e reiniciar); `/s` com as linhas novas; e, com
-`TEST_MODE = false`, o aviso de boot de três linhas. Nenhuma migração de `state.bin` é necessária
-(layout inalterado em 1244 B).
+`/ota force` (deve reinstalar a mesma versão e reiniciar) — **este só depois de publicar a v1.7.7**, porque
+enquanto a `latest` for a 1.7.3 o force instala a 1.7.3 (downgrade real, exige nova gravação por USB);
+`/s` com as linhas novas; e, com `TEST_MODE = false`, o aviso de boot de três linhas. Nenhuma migração de
+`state.bin` é necessária (layout inalterado em 1244 B).
 

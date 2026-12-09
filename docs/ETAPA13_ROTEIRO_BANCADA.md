@@ -201,7 +201,7 @@ Com a captura aberta (`.\tools\captura_serial.ps1 -Seconds 900 -Out "$env:TEMP\c
 | `/s` no chat | `MoniDG DG-01 \| boot #N`, `Firmware: 1.7.7`, `Motivo:`, `Rodou antes:`, `Uptime:`, `Rede:`, `Heap:`, `Hora:`, `Energia:`, `Estado: rede=.. alim=.. offgrid=.. gerador=..` |
 | `/reboot` no chat | aviso "Comando /reboot recebido", reinicia **uma vez** e nao repete o comando |
 | `/ota` no chat | `MoniDG já está atualizado.` + `Versão: 1.7.7`, sem reiniciar |
-| `/ota force` no chat | `Reinstalando a versão publicada: 1.7.7 (instalada: 1.7.7). Reiniciando para atualizar.` e reinicia (Serial: `Comando /ota force recebido`, `OTA: reinstalando ...`, `OTA VER: ... force=1`) |
+| `/ota force` no chat | **só depois de publicar a v1.7.7**: `Reinstalando a versão publicada: 1.7.7 (instalada: 1.7.7). Reiniciando para atualizar.` e reinicia (Serial: `Comando /ota force recebido`, `OTA: reinstalando ...`, `OTA VER: ... force=1`). Com a `latest` ainda na 1.7.3 o force instalaria a **1.7.3** (downgrade real) - é o comportamento pedido, mas exige nova gravação por USB depois |
 | `/ota lixo` no chat | **nada acontece** (comando invalido; o Serial mostra `class=NONE`) |
 | Jumper GPIO25 -> 3V3 por **10 s** e soltar | **nada** no Telegram (carencia de 15 s) e nenhum LED de FALTA |
 | Jumper GPIO25 -> 3V3 por **40 s** | aviso **FALTA** com o **instante do inicio** (nao o do fim) e sticker de falta; a linha de LEDs entra **depois** do sticker e da mensagem (antes da 1.7.6 ela entrava ~20 s antes; log `TG: LEDs aguardando o aviso da queda`) |
