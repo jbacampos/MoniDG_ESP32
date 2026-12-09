@@ -40,7 +40,7 @@ constexpr uint32_t WIFI_RETRY_MS = 10000;
 // identidade da origem, para que o log de bancada seja comparavel ao do ESP8266.
 // -----------------------------------------------------------------------------
 
-constexpr char FIRMWARE_VERSION[] = "1.7.3";
+constexpr char FIRMWARE_VERSION[] = "1.7.4";
 constexpr char DEVICE_ID[] = "DG-01";
 constexpr char FIRMWARE_STAGE[] = "Etapa 12 - OTA (github) e aviso de boot";
 
@@ -184,10 +184,8 @@ constexpr uint32_t TELEGRAM_RESPONSE_TIMEOUT_MS = 6000UL;
 // persistente vai ser REUSADA. Aplicado apenas no reuso: conexao nova nunca e atrasada. 0 desliga.
 constexpr uint32_t TELEGRAM_REUSE_MIN_GAP_MS = 700;
 
-// Politica de retentativa: 3 s -> 6 s -> 12 s -> 24 s -> 48 s -> 60 s (teto), por etapa, para nao
-// transformar um erro transitorio em 429 (limite de 20 mensagens/minuto em grupo).
-constexpr uint32_t TELEGRAM_RETRY_BACKOFF_MIN_MS = 3000UL;
-constexpr uint32_t TELEGRAM_RETRY_BACKOFF_MAX_MS = 60000UL;
+// Politica de retentativa (3 s -> 6 s -> 12 s -> 24 s -> 48 s -> 60 s, teto) e salto ao teto em
+// "falha lenta": as constantes e a funcao pura vivem em include/tg_poll_backoff.h (harness host).
 
 // O `parameters.retry_after` (429) do Telegram e respeitado, mas limitado para um valor absurdo nao
 // estacionar o notificador por horas.

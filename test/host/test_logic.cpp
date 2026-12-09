@@ -32,6 +32,7 @@
 #include "status_msg.h"
 #include "sticker_maint.h"
 #include "tg_commands.h"
+#include "tg_event_queue.h"
 #include "tg_maint.h"
 #include "tg_poll_backoff.h"
 #include "tg_random.h"
@@ -625,6 +626,102 @@ void testTelegramPollBackoff() {
 }
 
 // ---------------------------------------------------------------------------------------------
+// Etapa 13 (achado F15): espacamento dos RETRIES de uma notificacao. Com o DNS morto cada tentativa
+// custava ~14 s e a curva 3/6/12/24 s manteve a FALTA bloqueada por 121 s; a falha lenta salta ao teto.
+// ---------------------------------------------------------------------------------------------
+void testTelegramRetryBackoff() {
+   // Falha rapida: curva 3 -> 6 -> 12 -> 24 -> 48 -> 60 s (teto).
+   EXPECT(nextTelegramRetryDelay(1, 2025, 0) == 3000);
+   EXPECT(nextTelegramRetryDelay(2, 2025, 0) == 6000);
+   EXPECT(nextTelegramRetryDelay(3, 2025, 0) == 12000);
+   EXPECT(nextTelegramRetryDelay(4, 2025, 0) == 24000);
+   EXPECT(nextTelegramRetryDelay(5, 2025, 0) == 48000);
+   EXPECT(nextTelegramRetryDelay(6, 2025, 0) == TELEGRAM_RETRY_BACKOFF_MAX_MS);
+   EXPECT(nextTelegramRetryDelay(9, 2025, 0) == TELEGRAM_RETRY_BACKOFF_MAX_MS);
+
+   // Falha LENTA (DNS/rota mortos, ~14 s medidos): salta ao teto ja na primeira tentativa.
+   EXPECT(nextTelegramRetryDelay(1, 14038, 0) == TELEGRAM_RETRY_BACKOFF_MAX_MS);
+   EXPECT(nextTelegramRetryDelay(1, TG_POLL_SLOW_FAIL_MS, 0) == TELEGRAM_RETRY_BACKOFF_MAX_MS);
+   EXPECT(nextTelegramRetryDelay(1, TG_POLL_SLOW_FAIL_MS - 1, 0) == 3000);
+
+   // retry_after (429) do Telegram vence quando pede mais, ja limitado pelo chamador.
+   EXPECT(nextTelegramRetryDelay(1, 2025, 20000) == 20000);
+   EXPECT(nextTelegramRetryDelay(1, 14038, 20000) == TELEGRAM_RETRY_BACKOFF_MAX_MS);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Etapa 13 (achado F11): a fila de avisos FALTA/RETORNO. Uma FALTA seguida de RETORNO durante a mesma
+// indisponibilidade nao pode se cancelar - os dois avisos tem de chegar ao chat, cada um com o seu
+// instante.
+// ---------------------------------------------------------------------------------------------
+void testTgEventQueue() {
+   Timestamp fallTs;
+   fallTs.kind = TsKind::Epoch;
+   fallTs.value = 1000;
+
+   Timestamp retTs;
+   retTs.kind = TsKind::Epoch;
+   retTs.value = 1015;
+
+   // FALTA enfileirada.
+   TgEventQueue q = tgEventPush(TgEventQueue{}, false, fallTs);
+   EXPECT(q.pending);
+   EXPECT(!q.pendingRede);
+   EXPECT(!q.second);
+   EXPECT(q.pendingTs.value == 1000);
+
+   // RETORNO chega antes de o chat sair: a FALTA e' preservada e o RETORNO entra na segunda posicao.
+   q = tgEventPush(q, true, retTs);
+   EXPECT(q.pending);
+   EXPECT(!q.pendingRede);
+   EXPECT(q.pendingTs.value == 1000);
+   EXPECT(q.second);
+   EXPECT(q.secondRede);
+   EXPECT(q.secondTs.value == 1015);
+
+   // FALTA entregue: o RETORNO e' promovido e segue pendente.
+   q = tgEventPop(q, false, true);
+   EXPECT(q.pending);
+   EXPECT(q.pendingRede);
+   EXPECT(q.pendingTs.value == 1015);
+   EXPECT(!q.second);
+
+   // RETORNO entregue: nada pendente (o estado bate com o que foi entregue).
+   q = tgEventPop(q, true, true);
+   EXPECT(!q.pending);
+   EXPECT(!q.second);
+
+   // Repeticao da MESMA direcao antes de entregar: coalesce (nao empilha dois avisos iguais).
+   Timestamp fallTs2 = fallTs;
+   fallTs2.value = 1005;
+   TgEventQueue same = tgEventPush(tgEventPush(TgEventQueue{}, false, fallTs), false, fallTs2);
+   EXPECT(!same.second);
+   EXPECT(same.pendingTs.value == 1005);
+
+   // Terceiro evento (FALTA, RETORNO, FALTA): o par sobrevive com o instante mais recente de cada lado.
+   Timestamp fallTs3 = fallTs;
+   fallTs3.value = 1099;
+   q = TgEventQueue{};
+   q = tgEventPush(q, false, fallTs);
+   q = tgEventPush(q, true, retTs);
+   q = tgEventPush(q, false, fallTs3);
+   EXPECT(q.pending);
+   EXPECT(!q.pendingRede);
+   EXPECT(q.second);
+   EXPECT(q.secondRede);
+   EXPECT(q.pendingTs.value == 1099);
+   EXPECT(q.secondTs.value == 1015);
+
+   // Reconciliacao: sem segundo evento e com o estado divergente do entregue, a posicao 1 e' re-armada
+   // na direcao do estado (o RETORNO que ficou sem aviso).
+   TgEventQueue r = tgEventPush(TgEventQueue{}, false, fallTs);
+   r = tgEventPop(r, false, true);
+   EXPECT(r.pending);
+   EXPECT(r.pendingRede);
+   EXPECT(!r.second);
+}
+
+// ---------------------------------------------------------------------------------------------
 // Etapa 11 (residuo da Etapa 4): listas preservadas e rotacao do Telegram SEM repeticao no ciclo.
 // ---------------------------------------------------------------------------------------------
 void testTgRotation() {
@@ -802,11 +899,11 @@ void testVisualSendDecision() {
 // introduced later start at their safe defaults. An unknown size is rejected.
 // ---------------------------------------------------------------------------------------------
 void testStateMigration() {
-   const size_t sizes[6] = {60, 68, 76, 84, 120, 636};
+   const size_t sizes[7] = {60, 68, 76, 84, 120, 636, 764};
 
-   EXPECT(sizeof(PersistedState) == 764);
+   EXPECT(sizeof(PersistedState) == 776);
 
-   for (size_t s = 0; s < 6; ++s) {
+   for (size_t s = 0; s < 7; ++s) {
       const size_t size = sizes[s];
       const int fixtureFailures = failures;
 
@@ -922,6 +1019,13 @@ void testStateMigration() {
       // The asset URL (appended after 636) always starts EMPTY: an upgraded image never carries a
       // stale download endpoint, and the OTA boot aborts explicitly when it is missing.
       EXPECT(m.otaAssetUrl[0] == 0);
+
+      // A fila de avisos FALTA/RETORNO (achado F11, apendice depois de 764) herda o caso normal de uma
+      // FALTA pendente: direcao rede=0 e nenhum segundo evento (o adopt zera o struct, entao o carimbo
+      // novo fica zerado e nunca e' usado enquanto nao houver um segundo evento).
+      EXPECT(!m.tgPendingRede);
+      EXPECT(!m.tgPending2);
+      EXPECT(m.tgPending2Ts.value == 0);
 
       printf("  migracao %3u B -> %u B: %s\n", static_cast<unsigned>(size), static_cast<unsigned>(sizeof(PersistedState)),
              (failures == fixtureFailures) ? "OK" : "FALHOU");
@@ -1437,6 +1541,8 @@ int main() {
    testOtaVersion();
    testMqttBackoff();
    testTelegramPollBackoff();
+   testTelegramRetryBackoff();
+   testTgEventQueue();
    testContradictions();
    testVisualQueue();
    testVisualSendDecision();

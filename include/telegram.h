@@ -72,6 +72,10 @@ public:
    uint32_t reuseStalls() const;
    uint32_t newConnections() const;
 
+   // Duration (ms) of the LAST request, successful or not. Read by the callers that schedule a retry:
+   // a request that spent seconds in the call is a dead DNS/route, not a fast refusal (achado F15).
+   uint32_t lastRequestDurationMs() const { return lastRequestMs_; }
+
    // Verdict of the LAST API reply parsed by this class. lastErrorCode() is 0 when the
    // previous call failed before any API reply (a transport problem, transient by
    // definition). lastErrorFatal() is true only for the errors that can never succeed by
@@ -89,6 +93,10 @@ private:
    // regime normal e ate TG_POLL_MAX_MS enquanto o poll falha - falha rapida dobra, falha lenta (DNS/rota
    // mortos, ~14 s por tentativa) salta ao teto. RAM only, como o resto do estado do poll.
    uint32_t pollDelayMs_ = TELEGRAM_GETUPDATES_INTERVAL_MS;
+
+   // Duration of the last request, in ms (achado F15): the retry policies use it to tell a fast refusal
+   // from a dead DNS/route. RAM only, diagnostic-grade.
+   uint32_t lastRequestMs_ = 0;
    int32_t updateOffset_ = 0;
    bool firstPoll_ = true;
 

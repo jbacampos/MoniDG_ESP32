@@ -337,6 +337,19 @@ struct PersistedState {
    // every earlier field offset; a legacy image leaves it empty and the OTA boot aborts explicitly
    // (it never falls back to the previous download URL).
    char otaAssetUrl[OTA_ASSET_URL_MAX] = {0};
+
+   // --- Appended by firmware 1.7.4 (fila de avisos FALTA/RETORNO, achado F11) ---
+   //
+   // O evento pendente agora carrega a propria DIRECAO (tgPendingRede), porque o estado atual pode ja
+   // ter mudado quando a rede volta, e um segundo evento e' preservado para que uma FALTA e o RETORNO
+   // que aconteceu durante a mesma indisponibilidade nao se cancelem (logica pura em
+   // include/tg_event_queue.h). Appended at the END to keep every earlier field offset: a state.bin de
+   // 1.7.3 e' um prefixo exato deste layout (tgPendingRede/tgPending2 herdam false, que e' o caso
+   // normal de uma FALTA pendente).
+   bool tgPendingRede = false;
+   bool tgPending2 = false;
+   bool tgPending2Rede = false;
+   Timestamp tgPending2Ts{};
 };
 
 // Reason of a boot/reboot. The CODE is the STABLE value published (as a NUMBER) to ThingsBoard

@@ -50,6 +50,13 @@ inline bool demotePersistedSessionTimestamps(PersistedState &state) {
       changed = true;
    }
 
+   // Segundo evento da fila de avisos FALTA/RETORNO (achado F11): mesma regra, senao um RETORNO
+   // enfileirado antes do reboot seria resolvido contra a referencia NTP errada. So' vale quando ha
+   // um evento na segunda posicao: uma posicao vazia nao carrega instante nenhum.
+   if (state.tgPending2 && demoteSessionTimestamp(state.tgPending2Ts)) {
+      changed = true;
+   }
+
    if (demoteSessionTimestamp(state.redeFailStarted)) {
       changed = true;
    }

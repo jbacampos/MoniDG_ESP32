@@ -569,6 +569,7 @@ bool Telegram::request(
       httpLog(method.c_str(), false, 0, httpStart);
       httpTransportLog(method.c_str(), "NO_WIFI", httpStart);
       tgLastReqEndMs = millis();
+      lastRequestMs_ = elapsedMs(httpStart);
       return false;
    }
 
@@ -577,6 +578,7 @@ bool Telegram::request(
       httpLog(method.c_str(), false, 0, httpStart);
       httpTransportLog(method.c_str(), "CONNECT_FAIL", httpStart);
       tgLastReqEndMs = millis();
+      lastRequestMs_ = elapsedMs(httpStart);
       return false;
    }
 
@@ -681,6 +683,7 @@ bool Telegram::request(
       httpLog(method.c_str(), false, 0, httpStart);
       httpTransportLog(method.c_str(), "NO_DATA_TIMEOUT", httpStart);
       tgLastReqEndMs = millis();
+      lastRequestMs_ = elapsedMs(httpStart);
       return false;
    }
 
@@ -703,6 +706,7 @@ bool Telegram::request(
    heapLog(method.c_str(), "pos-resposta");
 
    tgLastReqEndMs = millis();
+   lastRequestMs_ = elapsedMs(httpStart);
 
    // A connection opened for getUpdates() is not left behind for the
    // next request; every other method keeps the persistent connection.

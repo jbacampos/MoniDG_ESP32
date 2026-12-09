@@ -7,10 +7,35 @@
 #include "state_store.h"
 #include "sticker_maint.h"
 #include "telegram.h"
+#include "tg_event_queue.h"
+#include "tg_poll_backoff.h"
 #include "tg_random.h"
 #include "time_source.h"
 
 namespace {
+// Ponte entre a fila PURA de avisos (include/tg_event_queue.h) e os campos persistidos em
+// PersistedState (achado F11). Os campos ficam no fim do layout para o state.bin antigo continuar
+// sendo um prefixo exato.
+TgEventQueue readEventQueue(const PersistedState &s) {
+   TgEventQueue q;
+   q.pending = s.tgPending;
+   q.pendingRede = s.tgPendingRede;
+   q.pendingTs = s.tgTimestamp;
+   q.second = s.tgPending2;
+   q.secondRede = s.tgPending2Rede;
+   q.secondTs = s.tgPending2Ts;
+   return q;
+}
+
+void writeEventQueue(const TgEventQueue &q, PersistedState &s) {
+   s.tgPending = q.pending;
+   s.tgPendingRede = q.pendingRede;
+   s.tgTimestamp = q.pendingTs;
+   s.tgPending2 = q.second;
+   s.tgPending2Rede = q.secondRede;
+   s.tgPending2Ts = q.secondTs;
+}
+
 // Preserved verbatim from the existing draft. Do not edit the contents.
 // As listas (94 qualidades, 17 verbos de falha, 17 de retorno) e o Fisher-Yates vivem em
 // include/tg_random.h, compartilhados com o harness host (pendencia da Etapa 4). Os static_assert de
@@ -75,8 +100,13 @@ void TelegramNotifier::onRedeTransition(const Timestamp &ts) {
       return;
    }
 
-   state_->tgPending = true;
-   state_->tgTimestamp = ts;
+   // Achado F11: a fila guarda a DIRECAO e o INSTANTE de cada evento. Antes o evento pendente era unico
+   // e a direcao vinha do estado no momento do envio, entao uma FALTA e o RETORNO que aconteceram
+   // inteiros dentro de uma indisponibilidade se cancelavam e nada aparecia no chat.
+   TgEventQueue q = readEventQueue(*state_);
+   q = tgEventPush(q, state_->power.redeDisponivel, ts);
+   writeEventQueue(q, *state_);
+
    // Normal transitions keep the plain coalescing semantics.
    state_->tgForceNotify = false;
 }
@@ -86,8 +116,15 @@ void TelegramNotifier::onBootReturnReconstruction(const Timestamp &ts) {
       return;
    }
 
-   state_->tgPending = true;
-   state_->tgTimestamp = ts;
+   // O RETORNO reconstruido no boot tem prioridade sobre a coalescencia simples: ele toma a primeira
+   // posicao e a segunda e' descartada (uma FALTA de uma sessao anterior ja nao tem ordem para sair
+   // depois do RETORNO; o ThingsBoard guarda o historico completo).
+   TgEventQueue q;
+   q.pending = true;
+   q.pendingRede = true;
+   q.pendingTs = ts;
+   writeEventQueue(q, *state_);
+
    state_->tgForceNotify = true;
    // A mandatory RETORNO must not inherit an incompatible FALTA phase.
    state_->tgPhase = TG_PHASE_NONE;
@@ -128,7 +165,8 @@ void TelegramNotifier::update() {
    // FALTA sticker already posted), so the state must never be considered already
    // delivered — otherwise the sequence would be abandoned mid-way and the phase
    // would stay stuck forever.
-   if (state_->tgPhase == TG_PHASE_NONE && !state_->tgForceNotify && state_->tgNotifiedRede == state_->power.redeDisponivel) {
+   if (state_->tgPhase == TG_PHASE_NONE && !state_->tgForceNotify && !state_->tgPending2 &&
+       state_->tgNotifiedRede == state_->power.redeDisponivel) {
       state_->tgPending = false;
       save();
       return;
@@ -158,6 +196,17 @@ void TelegramNotifier::update() {
    }
 
    const uint8_t phaseBefore = state_->tgPhase;
+
+   // returnPending: o estado ja voltou e nenhum RETORNO foi entregue (a transicao anterior nao chegou a
+   // ser avisada). A direcao agora e' POR EVENTO, entao a reconciliacao arma explicitamente um RETORNO
+   // em vez de depender do estado no momento do envio.
+   if (state_->tgPhase == TG_PHASE_NONE && !state_->tgPending) {
+      state_->tgPending = true;
+      state_->tgPendingRede = true;
+      save();
+   }
+
+   const uint32_t stepStartedMs = millis();
 
    switch (state_->tgPhase) {
       case TG_PHASE_NONE:
@@ -192,7 +241,7 @@ void TelegramNotifier::update() {
       if (telegram_->lastErrorFatal()) {
          abortSequence("erro fatal da API");
       } else {
-         scheduleRetry();
+         scheduleRetry(static_cast<uint32_t>(millis() - stepStartedMs));
       }
    } else {
       stepPhase_ = state_->tgPhase;
@@ -202,22 +251,9 @@ void TelegramNotifier::update() {
    }
 }
 
-void TelegramNotifier::scheduleRetry() {
+void TelegramNotifier::scheduleRetry(uint32_t attemptDurationMs) {
    if (stepAttempts_ < 0xFFFF) {
       stepAttempts_++;
-   }
-
-   // 3 s, 6 s, 12 s, 24 s, 48 s, 60 s, 60 s, ...
-   uint16_t shifts = (stepAttempts_ > 0) ? static_cast<uint16_t>(stepAttempts_ - 1) : 0;
-
-   if (shifts > 6) {
-      shifts = 6;
-   }
-
-   uint32_t delayMs = TELEGRAM_RETRY_BACKOFF_MIN_MS << shifts;
-
-   if (delayMs > TELEGRAM_RETRY_BACKOFF_MAX_MS) {
-      delayMs = TELEGRAM_RETRY_BACKOFF_MAX_MS;
    }
 
    // Telegram's own retry_after (429 flood limit) wins when it asks for more, bounded by
@@ -228,16 +264,18 @@ void TelegramNotifier::scheduleRetry() {
       retryAfterMs = TELEGRAM_RETRY_AFTER_MAX_S * 1000UL;
    }
 
-   if (retryAfterMs > delayMs) {
-      delayMs = retryAfterMs;
-   }
+   // Achado F15: a curva 3/6/12/24/48/60 s e' para falha RAPIDA. Uma tentativa que gastou segundos no
+   // handshake (DNS/rota mortos: ~14 s medidos em 09/12/2026) salta direto ao teto - insistir rapido
+   // custava mais 14 s de loop cego por tentativa e manteve a FALTA bloqueada por 121 s.
+   const uint32_t delayMs = nextTelegramRetryDelay(stepAttempts_, attemptDurationMs, retryAfterMs);
 
    retryPending_ = true;
    retryDelayMs_ = delayMs;
    nextAttemptMillis_ = millis() + delayMs;
 
-   Serial.printf("[%lu] TG: retry fase=%s tentativa=%u em=%lums error_code=%d\n", static_cast<unsigned long>(millis()), tgPhaseName(state_->tgPhase),
-                 stepAttempts_, static_cast<unsigned long>(retryDelayMs_), telegram_->lastErrorCode());
+   Serial.printf("[%lu] TG: retry fase=%s tentativa=%u em=%lums error_code=%d%s\n", static_cast<unsigned long>(millis()), tgPhaseName(state_->tgPhase),
+                 stepAttempts_, static_cast<unsigned long>(retryDelayMs_), telegram_->lastErrorCode(),
+                 (attemptDurationMs >= TG_POLL_SLOW_FAIL_MS) ? " (falha lenta; DNS/rota)" : "");
 
    // Attempt budget: a step that keeps failing is given up on, so the phase can never park the
    // command poll forever.
@@ -247,13 +285,15 @@ void TelegramNotifier::scheduleRetry() {
 }
 
 void TelegramNotifier::startSequence() {
-   const bool retorno = state_->power.redeDisponivel;
+   // Achado F11: a direcao vem do EVENTO enfileirado, nao do estado atual. Numa queda de rede o estado
+   // ja voltou quando a FALTA finalmente sai, e derivar do estado transformava a FALTA num RETORNO.
+   const bool retorno = state_->tgPendingRede;
 
    const uint32_t tStart = millis();
    seqStartMillis_ = tStart;
 
    Serial.printf("[%lu] TG: inicio %s\n", static_cast<unsigned long>(tStart), retorno ? "RETORNO" : "FALTA");
-   Serial.printf("[%lu] TG: target rede=%d\n", static_cast<unsigned long>(tStart), retorno ? 1 : 0);
+   Serial.printf("[%lu] TG: target rede=%d fila=%d\n", static_cast<unsigned long>(tStart), retorno ? 1 : 0, state_->tgPending2 ? 2 : 1);
    Serial.printf("[%lu] TG: tgNotifiedRede=%d\n", static_cast<unsigned long>(tStart), state_->tgNotifiedRede ? 1 : 0);
    Serial.printf("[%lu] TG: tgForceNotify=%d\n", static_cast<unsigned long>(tStart), state_->tgForceNotify ? 1 : 0);
    Serial.printf("[%lu] TG: tgPending=%d\n", static_cast<unsigned long>(tStart), state_->tgPending ? 1 : 0);
@@ -282,13 +322,20 @@ void TelegramNotifier::finishSequence(bool deliveredValue) {
    state_->tgPhase = TG_PHASE_NONE;
    state_->tgForceNotify = false;
 
-   // A newer transition may still be waiting to be delivered.
-   state_->tgPending = (state_->tgNotifiedRede != state_->power.redeDisponivel);
+   // A fila decide o que ainda falta avisar: promove o segundo evento do par FALTA/RETORNO ou, sem ele,
+   // reconcilia o estado atual (o mesmo criterio de antes, agora com a direcao explicita).
+   TgEventQueue q = readEventQueue(*state_);
+   q = tgEventPop(q, deliveredValue, state_->power.redeDisponivel);
+   writeEventQueue(q, *state_);
 
    save();
 
    Serial.printf("[%lu] TG: %s total=%lums\n", static_cast<unsigned long>(tDone), deliveredValue ? "RETORNO concluido" : "FALTA concluida",
                  static_cast<unsigned long>(total));
+   if (state_->tgPending) {
+      Serial.printf("[%lu] TG: proximo aviso na fila rede=%d (segundo=%d)\n", static_cast<unsigned long>(millis()), state_->tgPendingRede ? 1 : 0,
+                    state_->tgPending2 ? 1 : 0);
+   }
 }
 
 void TelegramNotifier::abortSequence(const char *reason) {
@@ -305,7 +352,10 @@ void TelegramNotifier::abortSequence(const char *reason) {
    state_->tgNotifiedRede = state_->power.redeDisponivel;
    state_->tgPhase = TG_PHASE_NONE;
    state_->tgForceNotify = false;
+   // A fila inteira e' descartada junto com a sequencia: insistir nos mesmos avisos num chat que a API
+   // esta recusando nao levaria a nada (o ThingsBoard guarda o par no historico).
    state_->tgPending = false;
+   state_->tgPending2 = false;
 
    save();
 }

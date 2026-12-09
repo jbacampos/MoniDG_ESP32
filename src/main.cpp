@@ -473,6 +473,12 @@ void onTimeSynced(const char *source) {
       changed = true;
    }
 
+   // Segundo evento da fila de avisos (achado F11): mesma resolucao, para o RETORNO enfileirado
+   // durante a indisponibilidade sair com a hora certa. So' quando ha um evento na segunda posicao.
+   if (persisted.tgPending2 && timeSource.resolve(persisted.tgPending2Ts)) {
+      changed = true;
+   }
+
    if (changed) {
       saveState();
    }
@@ -726,6 +732,8 @@ void reconcileBoot() {
       persisted.alive.redeDisponivel = actual.redeDisponivel;
       persisted.tgNotifiedRede = actual.redeDisponivel;
       persisted.tgPending = false;
+      persisted.tgPendingRede = false;
+      persisted.tgPending2 = false;
       persisted.tgForceNotify = false;
       persisted.tgPhase = TG_PHASE_NONE;
       persisted.redeFailGraceActive = false;
@@ -840,6 +848,8 @@ void resetCrossEnvironmentStore() {
 
    persisted.tgUpdateOffset = 0;
    persisted.tgPending = false;
+   persisted.tgPendingRede = false;
+   persisted.tgPending2 = false;
    persisted.tgNotifiedRede = false;
    persisted.tgForceNotify = false;
    persisted.tgPhase = TG_PHASE_NONE;
@@ -1033,33 +1043,23 @@ void telegramRetrySchedule(const char *label) {
       tgRetryAttempts++;
    }
 
-   uint16_t shifts = (tgRetryAttempts > 0) ? static_cast<uint16_t>(tgRetryAttempts - 1) : 0;
-
-   if (shifts > 6) {
-      shifts = 6;
-   }
-
-   uint32_t delayMs = TELEGRAM_RETRY_BACKOFF_MIN_MS << shifts;
-
-   if (delayMs > TELEGRAM_RETRY_BACKOFF_MAX_MS) {
-      delayMs = TELEGRAM_RETRY_BACKOFF_MAX_MS;
-   }
-
    uint32_t retryAfterMs = static_cast<uint32_t>(telegram.lastRetryAfterSeconds()) * 1000UL;
 
    if (retryAfterMs > (TELEGRAM_RETRY_AFTER_MAX_S * 1000UL)) {
       retryAfterMs = TELEGRAM_RETRY_AFTER_MAX_S * 1000UL;
    }
 
-   if (retryAfterMs > delayMs) {
-      delayMs = retryAfterMs;
-   }
+   // Achado F15: a curva 3/6/12/24 s e' para falha RAPIDA. Uma tentativa que gastou segundos no
+   // handshake (DNS/rota mortos, ~14 s medidos) salta direto ao teto, senao cada retry custa mais 14 s
+   // de loop cego - foi assim que uma FALTA levou 121 s para sair em 09/12/2026.
+   const uint32_t attemptMs = telegram.lastRequestDurationMs();
+   const uint32_t delayMs = nextTelegramRetryDelay(tgRetryAttempts, attemptMs, retryAfterMs);
 
    tgRetryPending = true;
    tgRetryNextMillis = millis() + delayMs;
 
-   Serial.printf("[%lu] TG: retry %s em=%lums tentativa=%u\n", static_cast<unsigned long>(millis()), label, static_cast<unsigned long>(delayMs),
-                 tgRetryAttempts);
+   Serial.printf("[%lu] TG: retry %s em=%lums tentativa=%u%s\n", static_cast<unsigned long>(millis()), label, static_cast<unsigned long>(delayMs),
+                 tgRetryAttempts, (attemptMs >= TG_POLL_SLOW_FAIL_MS) ? " (falha lenta; DNS/rota)" : "");
 }
 
 // Resolves a persisted message id awaiting deletion. Returns true when the id no longer blocks the
@@ -1803,15 +1803,16 @@ void loop() {
       lastDiag = now;
       printWifi("diagnostico");
       printStorage("diagnostico");
-      // Telegram state (diagnostic): the persisted phase, the ids the notifier is tracking and the
-      // visual queue. This is what proves a sequence finished (phase=none) and which stickers exist.
-      Serial.printf("[%lu] TG estado: fase=%s pending=%d notified=%d force=%d faseStuck=%d fallSticker=%ld retSticker=%ld visualFila=%u "
-                    "(perdidos=%u) bootMsg=%ld visualMsg=%ld\n",
+      // Telegram state (diagnostic): the persisted phase, the ids the notifier is tracking, the event
+      // queue (F11: pendingRede/segundo) and the visual queue. This is what proves a sequence finished
+      // (phase=none), which stickers exist and whether a FALTA+RETORNO pair is still waiting.
+      Serial.printf("[%lu] TG estado: fase=%s pending=%d notified=%d force=%d faseStuck=%d redePend=%d segundo=%d fallSticker=%ld "
+                    "retSticker=%ld visualFila=%u (perdidos=%u) bootMsg=%ld visualMsg=%ld\n",
                     static_cast<unsigned long>(millis()), phaseName(persisted.tgPhase), persisted.tgPending ? 1 : 0, persisted.tgNotifiedRede ? 1 : 0,
-                    persisted.tgForceNotify ? 1 : 0, tgPhaseStuck ? 1 : 0, static_cast<long>(persisted.lastFallStickerId),
-                    static_cast<long>(persisted.lastReturnStickerId), static_cast<unsigned>(persisted.visualQueue.count),
-                    static_cast<unsigned>(persisted.visualQueue.dropped), static_cast<long>(persisted.lastBootMessageId),
-                    static_cast<long>(persisted.lastVisualMessageId));
+                    persisted.tgForceNotify ? 1 : 0, tgPhaseStuck ? 1 : 0, persisted.tgPendingRede ? 1 : 0, persisted.tgPending2 ? 1 : 0,
+                    static_cast<long>(persisted.lastFallStickerId), static_cast<long>(persisted.lastReturnStickerId),
+                    static_cast<unsigned>(persisted.visualQueue.count), static_cast<unsigned>(persisted.visualQueue.dropped),
+                    static_cast<long>(persisted.lastBootMessageId), static_cast<long>(persisted.lastVisualMessageId));
       Serial.printf("[%lu] LOOP: maior intervalo entre amostras = %lums (nominal %ums)\n", static_cast<unsigned long>(millis()),
                     static_cast<unsigned long>(maxSampleGap), static_cast<unsigned>(INPUT_SAMPLE_MS));
    }
