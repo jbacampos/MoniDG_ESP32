@@ -3,6 +3,7 @@
 #include <LittleFS.h>
 
 #include "config.h"
+#include "fs_scratch.h"
 #include "time_source.h"
 
 namespace {
@@ -98,10 +99,10 @@ uint32_t TbQueue::count() const {
 }
 
 bool TbQueue::begin() {
-   // Never leave an orphan temp file behind. remove() is called unconditionally (a no-op when
-   // absent). The ESP32 VFS logs an E-level "does not exists" line for the absent case; it is the
-   // EXPECTED clean-boot message, not a failure.
-   LittleFS.remove(PENDING_TMP);
+   // Never leave an orphan temp file behind, and never emit a VFS E-level line: removeScratchFile()
+   // creates the file silently before removing it (remove() of an absent path logs, and exists()
+   // logs too because it opens for reading).
+   removeScratchFile(LittleFS, PENDING_TMP);
 
    File file = LittleFS.open(PENDING_FILE, "r");
 
@@ -277,6 +278,12 @@ bool TbQueue::readAt(uint32_t index, PendingRecord &record) const {
 
 bool TbQueue::reset() {
    return LittleFS.remove(PENDING_FILE);
+}
+
+bool TbQueue::resetToEmpty() {
+   // Same end state as reset() + begin(), in a single truncating open: the header is written while the
+   // file is being (re)created, so there is no window in which pending.bin is absent.
+   return createWithHeader();
 }
 
 bool TbQueue::invalidateSessionTimestamps() {

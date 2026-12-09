@@ -855,11 +855,17 @@ Achados (detalhe e severidade em `docs/ETAPA13_CHECKLIST.md`, secao 7):
   `hostByName()` e, sem internet, espera o timeout do lwIP. As 3 tentativas custaram **13,3 / 14,0 /
   6,9 s** e cegaram a amostragem por **15,4 / 14,0 / 7,0 s** (`LOOP: maior intervalo = 15444 ms`). E'
   pior que qualquer bloqueio em operacao normal (~9,5 s) e o core 2.0.17 nao oferece
-  `WiFi.setDnsTimeout()`. Decisao pendente entre saltar o backoff ao teto apos uma falha longa, condicionar
-  a tentativa a um sinal recente de rede, ou documentar como paridade.
-- **F2 (P3)** - duas linhas `[E][vfs]` por esvaziamento da fila (`resetQueueKeepingHeader()` =
-  `reset()` + `begin()`; o `open()` falha e loga antes de o cabecalho ser recriado). Funcional; correcao
-  simples (truncar com `"w"` e gravar o cabecalho numa operacao).
+  `WiFi.setDnsTimeout()`. **Corrigido**: `include/tb_backoff.h` guarda a politica pura e, quando a
+  tentativa de conexao durou >= `MQTT_SLOW_FAIL_MS` (5 s), o espacamento **salta direto ao teto de
+  60 s** em vez de dobrar 5 -> 10 -> 20. Coberto por `testMqttBackoff()` (11 verificacoes) e provado em
+  placa nos dois caminhos (rapido: 5/10/20/40 s; lento: `falha lenta (2013ms); proxima tentativa em
+  60000ms`, uma unica tentativa em 40 s).
+- **F2 (P3) - linhas `[E][vfs]` em todo boot**: `reset()` + `begin()` removia e recriava `pending.bin`
+  (o `open()` falhava e logava) e `remove()` de `state.tmp`/`pending.tmp` ausente tambem loga - e
+  `LittleFS.exists()` nao resolve, porque abre para leitura e loga igual. **Corrigido** com
+  `TbQueue::resetToEmpty()` (um open `"w"` que trunca e grava o cabecalho) e com
+  `include/fs_scratch.h` (`removeScratchFile()` cria com `"w"` e remove em seguida). Evidencia: boot com
+  **0 linhas `[E]`**, mantendo aviso de boot, drenagem da fila e TB conectado.
 - **F3 (P3)** - ruido do driver (`sta is connecting, return error`, `begin(): connect failed!`) quando o
   retry coincide com uma tentativa em curso; nao afetou a reconexao.
 - **F4/F5 (informativos)** - sem particao de coredump na tabela aprovada; `ssl_code` 48 -> 49 e' o ultimo

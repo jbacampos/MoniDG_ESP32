@@ -26,6 +26,7 @@
 #include "ota_asset.h"
 #include "ota_body.h"
 #include "ota_version.h"
+#include "tb_backoff.h"
 #include "session_lifecycle.h"
 #include "state_store.h"
 #include "status_msg.h"
@@ -567,6 +568,31 @@ void testOtaVersion() {
    EXPECT(ota_version::shouldInstall("1.6.1", "1.6.1", true));
    EXPECT(ota_version::shouldInstall("1.6.0", "1.6.1", true));
    EXPECT(!ota_version::shouldInstall("lixo", "1.6.1", true));
+}
+
+// ---------------------------------------------------------------------------------------------
+// Etapa 13 (achado F1): politica de espacamento do MQTT. Falha LENTA (DNS/rota) nao pode dobrar
+// 5 -> 10 -> 20 s: ela salta ao teto, porque cada tentativa ja cegou o loop por ~13-15 s.
+// ---------------------------------------------------------------------------------------------
+void testMqttBackoff() {
+   // Sucesso volta ao espacamento base.
+   EXPECT(nextMqttReconnectDelay(true, 2000, 40000) == MQTT_RECONNECT_MS);
+
+   // Falha LENTA: salta direto ao teto, qualquer que seja o espacamento atual.
+   EXPECT(nextMqttReconnectDelay(false, MQTT_SLOW_FAIL_MS, 0) == MQTT_RECONNECT_MAX_MS);
+   EXPECT(nextMqttReconnectDelay(false, 13342, MQTT_RECONNECT_MS) == MQTT_RECONNECT_MAX_MS);
+   EXPECT(nextMqttReconnectDelay(false, 14000, 10000) == MQTT_RECONNECT_MAX_MS);
+
+   // Falha rapida: dobra 5 -> 10 -> 20 -> 40 -> 60 e para no teto.
+   EXPECT(nextMqttReconnectDelay(false, 1500, 0) == MQTT_RECONNECT_MS);
+   EXPECT(nextMqttReconnectDelay(false, 1500, MQTT_RECONNECT_MS) == 10000);
+   EXPECT(nextMqttReconnectDelay(false, 1500, 20000) == 40000);
+   EXPECT(nextMqttReconnectDelay(false, 1500, 40000) == MQTT_RECONNECT_MAX_MS);
+   EXPECT(nextMqttReconnectDelay(false, 1500, MQTT_RECONNECT_MAX_MS) == MQTT_RECONNECT_MAX_MS);
+
+   // Limite exato: 4.999 ms ainda e' falha rapida; 5.000 ms ja e' lenta.
+   EXPECT(nextMqttReconnectDelay(false, MQTT_SLOW_FAIL_MS - 1, 20000) == 40000);
+   EXPECT(nextMqttReconnectDelay(false, MQTT_SLOW_FAIL_MS, 20000) == MQTT_RECONNECT_MAX_MS);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1343,6 +1369,7 @@ int main() {
    testResetCauseMapping();
    testTgRotation();
    testOtaVersion();
+   testMqttBackoff();
    testContradictions();
    testVisualQueue();
    testVisualSendDecision();

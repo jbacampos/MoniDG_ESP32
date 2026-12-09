@@ -4,6 +4,7 @@
 #include <LittleFS.h>
 
 #include "config.h"
+#include "fs_scratch.h"
 
 namespace {
 bool writeReplacing(const char *tmpPath, const char *finalPath, const void *data, size_t length) {
@@ -58,11 +59,11 @@ bool StateStore::begin() {
       return false;
    }
 
-   // An orphan temp file must never prevent normal operation. remove() is called unconditionally
-   // (a no-op when absent) instead of exists()+remove(): fewer flash probes, same effect. The ESP32
-   // VFS logs an E-level "does not exists" line for the absent case; it is the EXPECTED clean-boot
-   // message, not a failure (log_e in the Arduino core bypasses esp_log, so it cannot be filtered).
-   LittleFS.remove(STATE_TMP);
+   // An orphan temp file must never prevent normal operation. removeScratchFile() deletes it without
+   // the E-level "does not exists" line that a bare remove() (absent file) or exists() (opens for
+   // reading) would print on every clean boot - log_e in the Arduino core bypasses esp_log, so the line
+   // cannot be filtered otherwise.
+   removeScratchFile(LittleFS, STATE_TMP);
 
    return true;
 }

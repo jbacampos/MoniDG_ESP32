@@ -133,7 +133,10 @@ internet nao.
 
 **Esperado**:
 
-- falhas de MQTT/Telegram com **backoff crescente** (5 s -> 60 s), sem travar o loop;
+- falhas de MQTT/Telegram com **backoff crescente**, sem travar o loop. Com a internet fora, a primeira
+  tentativa de TB falha em ~13-14 s (o `hostByName()` espera o timeout do lwIP) e o log mostra
+  **`TB: falha lenta (...; DNS/rota); proxima tentativa em 60000ms`**: as tentativas seguintes ficam
+  espaçadas de 60 s (antes desta correção eram 5/10/20/40 s, cegando o loop a cada ~25 s);
 - nenhum reinicio (`banners de boot no log` = 0);
 - `pending.bin` crescendo durante a queda (telemetria enfileirada);
 - depois de religar: reconexao, drenagem da fila (`pending.bin=0 reg`) e nenhuma perda (`gaps=0`);

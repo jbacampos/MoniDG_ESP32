@@ -29,6 +29,11 @@ public:
    // Drops the whole log. Only valid when it is fully drained.
    bool reset();
 
+   // Empties the log in ONE operation: truncates the file and writes the format header again.
+   // Unlike reset() it never leaves the file absent, so no later count()/readAt() probe pays an
+   // E-level "[E][vfs] open(): ... does not exist" line from the VFS.
+   bool resetToEmpty();
+
    // Converts SessionMillis records coming from a previous session into
    // LostSession. Returns true if the file was rewritten.
    bool invalidateSessionTimestamps();

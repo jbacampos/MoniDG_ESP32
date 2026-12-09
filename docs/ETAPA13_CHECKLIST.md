@@ -101,15 +101,35 @@ Log: `%TEMP%\cap_*.txt` (900 s, 07:44:26 -> 07:59:29). Boot #24 (`POWERON_RESET`
 
 | # | Achado | Severidade | Situacao |
 |---|---|---|---|
-| F1 | **Falha de DNS bloqueia o loop por 13-15 s.** `WiFiClientSecure::connect()` resolve o nome por `hostByName()` e, sem internet, espera o timeout do lwIP: as 3 tentativas de TB custaram **13,3 s / 14,0 s / 6,9 s** e cegaram a amostragem por **15,4 s / 14,0 s / 7,0 s** (`LOOP: maior intervalo = 15444 ms`). Bem pior que a falha de TLS (~2 s) e que o bloqueio em operacao normal (~9,5 s). O core 2.0.17 **nao** tem `WiFi.setDnsTimeout()`. | **P2** | aberto - decidir mitigacao |
-| F2 | **2 linhas `[E][vfs]` a cada esvaziamento da fila.** `resetQueueKeepingHeader()` faz `tbQueue.reset()` (remove) + `tbQueue.begin()` (o `open()` falha e loga antes de recriar o cabecalho). Funcional, mas e' ruido em todo boot (sempre ha 1 registro de boot a publicar). | P3 | aberto - correcao simples (truncar com "w" e gravar o cabecalho numa operacao) |
-| F3 | Ruido do driver: `E wifi:sta is connecting, return error` + `[E][WiFiSTA.cpp] begin(): connect failed!` quando o retry chama `WiFi.disconnect(false)` + `WiFi.begin()` com uma tentativa anterior em curso. Nao atrapalhou a reconexao. | P3 | aberto - opcional |
+| F1 | **Falha de DNS bloqueia o loop por 13-15 s.** `WiFiClientSecure::connect()` resolve o nome por `hostByName()` e, sem internet, espera o timeout do lwIP: as 3 tentativas de TB custaram **13,3 s / 14,0 s / 6,9 s** e cegaram a amostragem por **15,4 s / 14,0 s / 7,0 s** (`LOOP: maior intervalo = 15444 ms`). O core 2.0.17 **nao** tem `WiFi.setDnsTimeout()`. | **P2** | **RESOLVIDO** - ver abaixo |
+| F2 | **Linhas `[E][vfs]` a cada boot/esvaziamento da fila** (`remove()` de arquivo ausente e `open()` de `pending.bin` depois de `reset()`; `LittleFS.exists()` nao ajuda porque tambem abre para leitura e loga). | P3 | **RESOLVIDO** - ver abaixo |
+| F3 | Ruido do driver: `E wifi:sta is connecting, return error` + `[E][WiFiSTA.cpp] begin(): connect failed!` quando o retry coincide com uma tentativa em curso. Nao atrapalhou a reconexao. | P3 | aberto - opcional |
 | F4 | `E esp_core_dump_flash: No core dump partition found!` no boot: a tabela de particoes aprovada nao tem particao de coredump. Inofensivo; um coredump ajudaria a diagnosticar panic. | informativo | decisao da Etapa 14 (mudar a tabela exige regravar tudo) |
 | F5 | `ssl_code` mudou de 48 para 49 depois da queda; e' o ultimo codigo interno do core (`lastError()`) e nao teve efeito: todas as chamadas voltaram `http=200`. | informativo | sem acao |
 
-Mitigacoes propostas para F1 (a decidir):
-(a) apos uma falha de conexao que **durou mais de ~5 s** (sinal de rede morta/DNS), saltar o backoff
-direto para o teto de 60 s - menos janelas cegas por minuto (de ~52% para ~21% do tempo);
-(b) so tentar TB quando houver sinal recente de rede boa (ex.: ultimo `getUpdates` OK);
-(c) aceitar e documentar como paridade de comportamento com a origem.
+### Correcao de F1 (backoff)
+
+Politica extraida para `include/tb_backoff.h` (pura, sem `Arduino.h`, para ser testavel no harness):
+sucesso -> 5 s; **falha rapida** -> dobra 5/10/20/40/60 s; **falha lenta** (tentativa de conexao que
+durou >= `MQTT_SLOW_FAIL_MS` = 5 s, sinal de DNS/rota morta) -> **salta direto ao teto de 60 s**.
+Constantes movidas de `config.h` para `tb_backoff.h` (que `config.h` inclui, mantendo os nomes).
+
+Evidencia:
+
+- **Harness**: `testMqttBackoff()` (11 verificacoes) - **556 verificacoes, 0 falhas**.
+- **Hardware, caminho rapido** (TB em IP que descarta pacotes, falha em 2,0 s): `5 s -> 10 s -> 20 s -> 40 s`.
+- **Hardware, caminho lento** (mesmo IP, limiar baixado para 1,5 s no build de bancada):
+  `TB: falha lenta (2013ms; DNS/rota); proxima tentativa em 60000ms` e **uma unica** tentativa em 40 s.
+- Build oficial restaurado (`MQTT_SLOW_FAIL_MS` = 5 s, `TB_HOST` real): TB conecta em 1,9 s, backoff base.
+
+### Correcao de F2 (VFS)
+
+- `TbQueue::resetToEmpty()` substitui `reset()` + `begin()` no esvaziamento: **um** open com `"w"` que
+  trunca e grava o cabecalho, sem janela em que `pending.bin` esteja ausente.
+- `include/fs_scratch.h`: `removeScratchFile()` cria o temporario com `"w"` (silencioso) e o remove em
+  seguida, porque `remove()` de arquivo ausente **e** `exists()` (que abre para leitura) imprimem
+  `[E][vfs]`. Usado no boot de `tb_queue` e de `state_store`.
+- **Evidencia**: boot com **0 linhas `[E]`** (antes: 2 por boot), mantendo `BOOT: registro #N`, aviso de
+  boot, drenagem da fila (`head=0,1,2 ok=1`) e TB conectado em 1,9 s.
+
 

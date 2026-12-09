@@ -629,16 +629,12 @@ void updateAlive(uint32_t now) {
    persisted.alive.redeDisponivel = true;
    saveState();
 }
-// Empties the history and immediately recreates the queue WITH its header.
-//
-// Why this is not a bare tbQueue.reset(): leaving pending.bin absent makes every later count()/
-// readAt() probe fail the open and the ESP32 VFS prints "[E][vfs_api.cpp] open(): ... does not exist,
-// no permits for creation" for EACH probe (that log line cannot be muted). With the file recreated
-// empty-with-header, count() is 0 and no probe ever misses (same decision as the boot path).
+// Empties the history in ONE filesystem operation (truncate + header). The old path was
+// tbQueue.reset() followed by tbQueue.begin(): removing pending.bin and recreating it made the VFS
+// print two E-level lines per drain (remove of the absent temp and the open of the absent file) - and
+// there is always at least the boot record to drain, so it happened on every boot.
 void resetQueueKeepingHeader() {
-   tbQueue.reset();
-
-   if (!tbQueue.begin()) {
+   if (!tbQueue.resetToEmpty()) {
       Serial.println("AVISO: pending.bin nao pode ser recriado; historico indisponivel.");
    }
 

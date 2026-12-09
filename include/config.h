@@ -123,11 +123,12 @@ constexpr uint32_t TB_HEAD_SAVE_EVERY = 16;
 // Rede / ThingsBoard (Etapa 9)
 // -----------------------------------------------------------------------------
 
-constexpr uint32_t MQTT_RECONNECT_MS = 5000;
 // Cap of the reconnect backoff while the broker is unreachable. The MQTT connect is a SYNCHRONOUS TLS
 // handshake (~3 s measured on this board), so retrying it every 5 s would keep the loop blind most of
 // the time. The interval doubles per failure up to this cap and resets on success.
-constexpr uint32_t MQTT_RECONNECT_MAX_MS = 60000;
+// As tres constantes de politica (base, teto e o limite de "falha lenta") e a funcao pura que as aplica
+// vivem em include/tb_backoff.h, para serem cobertas pelo harness host.
+#include "tb_backoff.h"
 constexpr uint32_t TB_HEARTBEAT_MS = 60000;    // supervision heartbeat, ~60 s
 constexpr uint32_t ALIVE_INTERVAL_MS = 300000; // local alive, ~5 min
 

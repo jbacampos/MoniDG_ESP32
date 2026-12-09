@@ -323,3 +323,23 @@ nenhuma delas altera as regras funcionais invariaveis deste projeto.
   (o `github_ota.h` de la usa a API publica, sem `Authorization`).
 
 
+## Etapa 13 — correções vindas do ensaio e do evento de rede real
+
+- **Backoff do MQTT com política pura** (`include/tb_backoff.h`, incluído por `config.h`): sucesso → 5 s;
+  falha rápida → dobra 5/10/20/40/60 s; **falha lenta** (tentativa que durou ≥ 5 s, sinal de DNS/rota
+  morta) → salta direto ao teto de 60 s. Motivo medido em 09/12/2026: sem internet o `hostByName()` espera
+  o timeout do lwIP e cada tentativa **cega o loop por ~13-15 s** (as 3 primeiras custaram 13,3 / 14,0 /
+  6,9 s); dobrar 5 → 10 → 20 s colocaria a próxima janela cega poucos segundos depois. As constantes
+  vivem no header puro (e não em `config.h`) para o harness host poder testar a função —
+  `testMqttBackoff()`, 11 verificações.
+- **Nenhum `[E][vfs]` no boot** (`include/fs_scratch.h` + `TbQueue::resetToEmpty()`): no ESP32 tanto
+  `LittleFS.remove()` de um arquivo ausente quanto `LittleFS.exists()` (que abre para leitura) imprimem
+  linha E-level que não pode ser silenciada, porque `log_e` do core ignora `esp_log`. A solução é criar o
+  temporário com `"w"` (silencioso) antes de remover, e esvaziar a fila com **um** open `"w"` que já grava
+  o cabeçalho, em vez de remover e recriar. Duas linhas E por boot viraram zero, sem mudar o comportamento
+  (aviso de boot, drenagem da fila e reconexão do TB conferidos em placa).
+- **Provado em hardware nos dois caminhos**: rápida (IP que descarta pacotes) 5 → 10 → 20 → 40 s; lenta
+  (mesmo IP com limiar de 1,5 s no build de bancada) `TB: falha lenta (2013ms; DNS/rota); proxima
+  tentativa em 60000ms`, uma única tentativa em 40 s. Build oficial restaurado em seguida.
+
+

@@ -7,6 +7,7 @@
 
 #include "config.h"
 #include "credentials.h"
+#include "tb_backoff.h"
 #include "tb_ca_cert.h"
 
 namespace {
@@ -156,20 +157,27 @@ void Telemetry::update(uint32_t now) {
 
          const bool ok = connectMqtt();
 
+         const uint32_t tbDuration = millis() - tbStart;
+
          Serial.printf("[%lu] TB: connect fim ok=%d duracao=%lums\n", static_cast<unsigned long>(millis()), ok ? 1 : 0,
-                       static_cast<unsigned long>(millis() - tbStart));
+                       static_cast<unsigned long>(tbDuration));
+
+         const bool slowFailure = !ok && (tbDuration >= MQTT_SLOW_FAIL_MS);
+
+         reconnectDelay_ = nextMqttReconnectDelay(ok, tbDuration, reconnectDelay_);
 
          if (ok) {
-            reconnectDelay_ = MQTT_RECONNECT_MS;
+            // Reconnected: the next attempt (if any) starts again from the base spacing.
+         } else if (slowFailure) {
+            // Slow failure = the name did not resolve (DNS waits for the lwIP timeout) or the route is gone.
+            // The spacing jumps to the cap so the acquisition spends less time blocked (measured
+            // 09/12/2026: 13,3 s / 14,0 s per attempt, loop blind for 15,4 s).
+            Serial.printf("[%lu] TB: falha lenta (%lums; DNS/rota); proxima tentativa em %lums\n", static_cast<unsigned long>(millis()),
+                          static_cast<unsigned long>(tbDuration), static_cast<unsigned long>(reconnectDelay_));
          } else {
-            // The connect is a synchronous TLS handshake (~3 s to ~8 s measured). Doubling the spacing
-            // keeps the acquisition blind for a SMALLER fraction of the time while the broker is down.
-            reconnectDelay_ = (reconnectDelay_ == 0) ? MQTT_RECONNECT_MS : reconnectDelay_ * 2;
-
-            if (reconnectDelay_ > MQTT_RECONNECT_MAX_MS) {
-               reconnectDelay_ = MQTT_RECONNECT_MAX_MS;
-            }
-
+            // Fast failure (broker refused, no listener): the connect is a synchronous TLS handshake (~3 s to
+            // ~8 s measured). Doubling the spacing keeps the acquisition blind for a SMALLER fraction of the
+            // time while the broker is down.
             Serial.printf("[%lu] TB: proxima tentativa em %lums\n", static_cast<unsigned long>(millis()),
                           static_cast<unsigned long>(reconnectDelay_));
          }
