@@ -48,6 +48,7 @@ Convencoes desta lista:
 | Aviso de boot (Model B) | ids 811..896, retencao e linha `OTA: tentativa falhou` | **PROVADO** |
 | FALTA/RETORNO com carencia | 15 s de carencia mantendo o instante original | **PROVADO** (Etapa 11) |
 | Stickers e linha visual de LEDs | `fallSticker`, `retSticker`, `visualFila` no `TG estado` | **PROVADO** - FALTA/RETORNO com stickers e linha visual em ordem (09/12); a linha visual passou a fechar sempre no **estado atual** (correcao F7 da secao 8, `id=985` no reteste) |
+| Aviso de RETORNO com a duracao da queda | linha `Duração:` no aviso e texto simplificado | **PROVADO no harness** (secao 9) - `Duração: 3d 20h 36m 59s` e `💡Energia voltou em ... após 3d 20h 36m 59s`; falta conferir no chat (1.7.5) |
 | `/s` e `/reboot` | comandos reais no chat de teste | **PROVADO** |
 | `/ota` | 1.6.1 -> 1.7.0 (Telegram) e 1.7.0 -> 1.7.1 (GitHub) | **PROVADO** |
 
@@ -250,4 +251,41 @@ correcao de F7) e `%TEMP%\cap_regressao.txt` (08:57:23 -> 09:04).
 | Sem loop de reinicio | `getUpdates ok=1` aos 22 s, `offset=406423169` inalterado, um unico banner |
 
 
+
+
+## 9. Duracao da queda nos avisos de RETORNO (1.7.5)
+
+Pedido: o aviso de RETORNO passa a publicar **quanto tempo a energia ficou fora**, e essa informacao
+sobrevive ao apagamento do sticker (texto simplificado).
+
+```text
+O incansável Sr. Huno comunica:
+💡 A LUZ VOLTOU! 💡
+🕒 09/12/2026 11:12
+Duração: 3d 20h 36m 59s
+```
+
+e, depois de o sticker ser apagado e a mensagem simplificada:
+
+```text
+💡Energia voltou em 09/12/2026 10:08, após 3d 20h 36m 59s
+```
+
+| Item | Como ficou |
+|---|---|
+| Janela medida | `PersistedState::lastFallTs` (novo, apendado) guarda o instante da **FALTA confirmada**; a duracao e' `formatEventElapsed(lastFallTs, tgTimestamp)` |
+| Formato | `formatUptime()` de `include/status_msg.h` (arquivo copiado, nao alterado): "3d 20h 36m 59s", sem zeros a esquerda, omitindo unidades por magnitude |
+| Instantes nao comparaveis | A duracao e' **omitida** (nunca inventada): epoch x millis, `LostSession` (sessao anterior sem NTP) ou retorno antes da queda. O Serial registra `TG: TEXT_RET duracao da queda=desconhecida` |
+| Texto simplificado | Nao cabe nos 44 B de `StickerEvent::shortText` e **aumentar aquele array deslocaria todo o layout persistido**; o texto longo vive em `StickerLongTextStore` (novo, apendado no fim, 6 entradas de 72 B indexadas pelo `textId`) e o `shortText` fica como fallback truncado |
+| Edicao | `stickerAttemptEdit()` usa o texto longo quando existe (`... resultado=0 (com duracao)`) e remove a entrada depois de aplicada |
+| Migracao | `sizeof(PersistedState)`: **776 -> 1244 B**; `kLegacySizes` ganhou 776 (o `state.bin` da 1.7.4 continua sendo prefixo exato) |
+| Logica pura | `include/event_duration.h` (`eventElapsedMs`, `formatEventElapsed`) com teto de 49 dias (limite do `formatUptime`, uint32) |
+| Harness | `testEventDuration()` (22) + `testStickerLongText()` (20) + 24 das migracoes - **779 verificacoes, 0 falhas** |
+| Build | `SUCCESS`, 0 warnings, Flash 1.061.321 B (67,5%), RAM 51.208 B (15,6%); `dist/MoniDG.bin` = **1.067.904 B** (MD5 `6148af20...`) |
+
+Nuance registrada no codigo: um **RETORNO reconstruido no boot** (a luz voltou com o aparelho desligado)
+usa o mesmo `lastFallTs`, entao a duracao termina no instante do boot - que e' exatamente o instante que a
+mensagem publica como "voltou em".
+
+Falta a conferencia no chat depois de gravar a 1.7.5 (o harness cobre o calculo e o formato, nao o envio).
 

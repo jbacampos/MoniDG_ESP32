@@ -27,7 +27,7 @@ Ferramentas criadas para este roteiro:
 cd "D:\João\OneDrive\Documentos\Arduino\MoniDG_ESP32"
 git status --porcelain              # tem que estar vazio
 git log --oneline -1                # c25c6e3 (ou mais novo)
-Get-Item dist\MoniDG.bin            # 1.066.112 B - binario pronto para publicar
+Get-Item dist\MoniDG.bin            # 1.067.904 B - binario pronto para publicar
 Test-Path "$env:TEMP\soak_e13.done" # True = ensaio terminou
 ```
 
@@ -35,16 +35,16 @@ Test-Path "$env:TEMP\soak_e13.done" # True = ensaio terminou
 
 ---
 
-## Fase 1 - Publicar a release v1.7.4 (10 min, no site do GitHub)
+## Fase 1 - Publicar a release v1.7.5 (10 min, no site do GitHub)
 
 1. Abra `https://github.com/jbacampos/MoniDG_ESP32/releases/new`.
-2. **Tag**: `v1.7.4` (criar a tag no publish, target `main`).
-3. **Titulo**: `MoniDG 1.7.4 - FALTA+RETORNO sempre no chat e retries com falha lenta`.
-4. **Descricao** (sugestao): a FALTA e o RETORNO de uma mesma indisponibilidade passam a sair **os dois**
-   no chat (fila de avisos com direcao e instante por evento, `include/tg_event_queue.h`; antes o par se
-   cancelava quando a rede voltava); os retries da notificacao e o poll do Telegram saltam ao teto de
-   60 s em "falha lenta" (DNS/rota mortos), em vez de insistir a cada 3/6/12/24 s e cegar o loop por 14 s
-   a cada tentativa.
+2. **Tag**: `v1.7.5` (criar a tag no publish, target `main`).
+3. **Titulo**: `MoniDG 1.7.5 - duracao da queda no aviso de RETORNO`.
+4. **Descricao** (sugestao): o aviso de RETORNO passa a publicar quanto tempo a energia ficou fora
+   (`Duração: 3d 20h 36m 59s`, entre o instante da FALTA confirmada e o do retorno) e a mesma duracao
+   acompanha o texto simplificado depois de o sticker ser apagado
+   (`💡Energia voltou em 09/12/2026 10:08, após 3d 20h 36m 59s`). O texto longo vive num armazenamento
+   apensado (indexado pelo `textId`), para nao deslocar o layout persistido.
 5. **Anexe o arquivo** `dist\MoniDG.bin` - o nome do anexo tem que ser **exatamente `MoniDG.bin`**.
 6. Marque **Set as the latest release**. **Nao** deixe como *draft* nem marque *pre-release* (o firmware
    ignora os dois).
@@ -58,15 +58,15 @@ $r = Invoke-RestMethod 'https://api.github.com/repos/jbacampos/MoniDG_ESP32/rele
 $r.assets | ForEach-Object { "$($_.name) = $($_.size) B" }
 ```
 
-**Esperado**: `tag=v1.7.4 draft=False prerelease=False` e `MoniDG.bin = 1066112 B`.
+**Esperado**: `tag=v1.7.5 draft=False prerelease=False` e `MoniDG.bin = 1067904 B`.
 
 > Opcional e recomendado: **apague o asset da v1.7.1** (ou a release inteira). Aquela imagem nao tem a
 > correcao do `Accept` e, se for instalada, deixa o aparelho sem conseguir baixar atualizacoes futuras.
 
 **Teste no aparelho**: mande `/ota` no chat.
 
-**Esperado**: `MoniDG já está atualizado.` / `Versão: 1.7.4` - **sem** reiniciar (a placa ja esta na
-1.7.4). Se aparecer "Nova versao disponivel", a tag publicada esta a frente da versao gravada: regrave
+**Esperado**: `MoniDG já está atualizado.` / `Versão: 1.7.5` - **sem** reiniciar (a placa ja esta na
+1.7.5). Se aparecer "Nova versao disponivel", a tag publicada esta a frente da versao gravada: regrave
 `dist\MoniDG.bin` por USB e repita.
 
 ## Fase 2 - Fechar o ensaio de 2 h e extrair as metricas (5 min)
@@ -192,12 +192,12 @@ Com a captura aberta (`.\tools\captura_serial.ps1 -Seconds 900 -Out "$env:TEMP\c
 
 | Acao | Esperado |
 |---|---|
-| `/s` no chat | mensagem com `Versao: 1.7.4`, `Hora`, `Estado: rede=.. alim=.. offgrid=.. gerador=..` |
+| `/s` no chat | mensagem com `Versao: 1.7.5`, `Hora`, `Estado: rede=.. alim=.. offgrid=.. gerador=..` |
 | `/reboot` no chat | aviso "Comando /reboot recebido", reinicia **uma vez** e nao repete o comando |
-| `/ota` no chat | `MoniDG já está atualizado. Versão: 1.7.4`, sem reiniciar |
+| `/ota` no chat | `MoniDG já está atualizado. Versão: 1.7.5`, sem reiniciar |
 | Jumper GPIO25 -> 3V3 por **10 s** e soltar | **nada** no Telegram (carencia de 15 s) e nenhum LED de FALTA |
 | Jumper GPIO25 -> 3V3 por **40 s** | aviso **FALTA** com o **instante do inicio** (nao o do fim) e sticker de falta |
-| Soltar o jumper | aviso **RETORNO** e linha visual de LEDs; `TG estado` mostra `fallSticker`/`retSticker` novos |
+| Soltar o jumper | aviso **RETORNO** com a **duração da queda** (`Duração: 0m 40s`), e linha visual de LEDs; `TG estado` mostra `fallSticker`/`retSticker` novos; depois do apagamento do sticker, o texto simplificado mantém a duração (`💡Energia voltou em ... após 0m 40s`) |
 | `/s` de novo | `Estado: ... rede=0` (ou o estado que o jumper representa) |
 
 **Anotar**: ids das mensagens, `fallSticker`, `retSticker`, `visualFila` (aparecem na linha `TG estado`).
@@ -235,6 +235,8 @@ Com a captura aberta (`.\tools\captura_serial.ps1 -Seconds 900 -Out "$env:TEMP\c
 | poll do Telegram | `TG POLL: falha lenta` (só na 1.7.3+) |
 | retry da notificacao | `TG: retry ... (falha lenta; DNS/rota)` (só na 1.7.4+) |
 | fila de avisos FALTA/RETORNO | `TG estado: ... redePend=` / `segundo=` / `TG: proximo aviso na fila` |
+| duracao da queda | `TG: TEXT_RET duracao da queda=` e `Duração:` na mensagem (só na 1.7.5+) |
+| texto simplificado | `TG: sticker: texto simplificado id=N resultado=0 (com duracao)` |
 | pior heap | `minfree=` / `\| min ` |
 | comandos | `Comando /s recebido` / `/reboot` / `/ota` |
 
@@ -242,7 +244,7 @@ Com a captura aberta (`.\tools\captura_serial.ps1 -Seconds 900 -Out "$env:TEMP\c
 
 | Situacao | Reversao |
 |---|---|
-| Gravou um build de teste e quer o oficial | `pio run -t upload` (o firmware do repo, 1.7.4) |
+| Gravou um build de teste e quer o oficial | `pio run -t upload` (o firmware do repo, 1.7.5) |
 | Alterou `include\secrets.h` | `Copy-Item include\secrets.h.bak include\secrets.h` (faca o `.bak` antes) |
 | Quer conferir o que mudou | `git status` / `git diff` |
 | Liberar a porta serial | fechar a janela da captura, ou `Stop-Process -Id <pid>` |
@@ -258,6 +260,7 @@ Com a captura aberta (`.\tools\captura_serial.ps1 -Seconds 900 -Out "$env:TEMP\c
 | 09/12 09:17-10:08 | 4 - sem Wi-Fi | OK | 4 quedas (0,2 / 199,8 / 101,9 / 52,9 s), `NO_SSID_AVAIL`, reconexao automatica, fila 0 -> 9 registros e drenada, `gaps=0` |
 | 09/12 10:57-11:01 | 5 - queda de energia | OK | boot #38 `boot_reason=1`, estado/fila preservados, aviso `id=1001`, NTP + historico convertidos, LEDs `id=1002`, `gaps=0` |
 | 09/12 08:57-09:04 | 6 - comandos/entradas | OK | `/s` (933, 947), `/reboot` (boot #30), `/ota` (ja atualizado), carencia de 15 s descartando a queda transitoria, FALTA/RETORNO com stickers 940/941/943/944 |
-| 09/12 | 1 - release **v1.7.4** publicada | **PENDENTE** | asset `dist\MoniDG.bin` = 1.066.112 B, tag `v1.7.4` |
+| 09/12 | 1 - release **v1.7.4** publicada | **PENDENTE** | asset `1.066.112 B` (F11+F15); tag `v1.7.4` |
+| 09/12 | 1 - release **v1.7.5** publicada | **PENDENTE** | asset `dist\MoniDG.bin` = 1.067.904 B (duracao da queda); tag `v1.7.5` |
 
 

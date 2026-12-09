@@ -813,7 +813,7 @@ executavel fica em `docs/ETAPA13_ROTEIRO_BANCADA.md`.
 | Item | Comando | Resultado |
 |---|---|---|
 | Build limpo (do zero) | `pio run -t clean` + `pio run` | **SUCCESS em 51 s, 0 warnings, 0 erros** - 1.057.849 B (67,3%), RAM 50.712 B (15,5%) |
-| Harness host | `g++ -std=c++1z -Wall -Wextra -Iinclude -I<ArduinoJson>` | **683 verificacoes, 0 falhas** |
+| Harness host | `g++ -std=c++1z -Wall -Wextra -Iinclude -I<ArduinoJson>` | **779 verificacoes, 0 falhas** |
 | Origem intacta | `pio run -e nodemcuv2` no `Monitora_DG` | **SUCCESS** - 511.019 B (48,9%), RAM 48.168 B (58,8%) |
 
 ### Ensaio prolongado - 2 h em placa real (2026-12-08)
@@ -910,12 +910,23 @@ Achados (detalhe e severidade em `docs/ETAPA13_CHECKLIST.md`, secao 7):
   **Corrigido na 1.7.4**: `nextTelegramRetryDelay()` em `include/tg_poll_backoff.h` (falha >= 5 s salta ao
   teto de 60 s), alimentada pela duracao real da requisicao (`Telegram::lastRequestDurationMs()`).
   Coberto por `testTelegramRetryBackoff()` (13 verificacoes).
+- **O aviso de RETORNO passou a publicar a duracao da queda** (1.7.5): `PersistedState::lastFallTs`
+  (apensado) guarda o instante da FALTA confirmada e `formatEventElapsed()`
+  (`include/event_duration.h`, puro) produz "3d 20h 36m 59s" com o `formatUptime()` do arquivo copiado
+  `status_msg.h`. O aviso ganhou a linha `Duração: ...` e o texto simplificado que substitui a mensagem
+  depois do apagamento do sticker (`💡Energia voltou em 09/12/2026 10:08, após 3d 20h 36m 59s`) preserva
+  a informacao. Como esse texto nao cabe nos 44 B de `StickerEvent::shortText` e aumentar aquele array
+  deslocaria o layout persistido, ele vive em `StickerLongTextStore` (apensado, indexado pelo `textId`,
+  com o `shortText` como fallback): `sizeof(PersistedState)` foi de **776 para 1244 B**, ainda como
+  prefixo exato do anterior (`kLegacySizes` ganhou 776). Duracoes impossiveis de medir (epoch x millis,
+  `LostSession`) sao **omitidas**, nunca inventadas. Coberto por `testEventDuration()` e
+  `testStickerLongText()`.
 - **Pendencias de integracao** (todas executaveis por `docs/ETAPA13_ROTEIRO_BANCADA.md`): publicar a
-  release `v1.7.4` com `dist/MoniDG.bin` (**1.066.112 B**) e repetir a Fase 3 para confirmar F11 e F15 em
-  placa. Executados em 09/12/2026: release v1.7.3 publicada e instalada por `/ota`; internet fora do ar
-  (08:24-08:39 e 10:32-10:40); Wi-Fi fora do ar (09:17-10:08, 4 quedas); **queda de energia (10:57-11:01,
-  boot #38)**; e a regressao de `/s`, `/reboot`, `/ota` e das entradas com a carencia de 15 s
-  (08:57-09:04). Harness host: **683 verificacoes, 0 falhas**.
+  release `v1.7.5` com `dist/MoniDG.bin` (**1.067.904 B**), repetir a Fase 3 para confirmar F11 e F15 em
+  placa e a Fase 6 para conferir a duracao no chat. Executados em 09/12/2026: release v1.7.3 publicada e
+  instalada por `/ota`; internet fora do ar (08:24-08:39 e 10:32-10:40); Wi-Fi fora do ar (09:17-10:08, 4
+  quedas); **queda de energia (10:57-11:01, boot #38)**; e a regressao de `/s`, `/reboot`, `/ota` e das
+  entradas com a carencia de 15 s (08:57-09:04). Harness host: **779 verificacoes, 0 falhas**.
 
 
 `src/time_source.cpp`, `src/telegram.cpp`) divergem de proposito e tem os deltas listados por etapa.
