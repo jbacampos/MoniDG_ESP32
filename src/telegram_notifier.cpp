@@ -109,6 +109,14 @@ void TelegramNotifier::onRedeTransition(const Timestamp &ts) {
    // inteiros dentro de uma indisponibilidade se cancelavam e nada aparecia no chat.
    TgEventQueue q = readEventQueue(*state_);
    q = tgEventPush(q, state_->power.redeDisponivel, ts);
+
+   if (q.droppedSecond) {
+      // Explicito: um terceiro evento alternado nao cabe em duas posicoes e o do MEIO foi descartado para
+      // o chat nao terminar num estado que nao e' o atual (achado F31).
+      Serial.printf("[%lu] TG: terceiro evento alternado; o evento do MEIO foi descartado (chat fica no estado atual, historico no TB)\n",
+                    static_cast<unsigned long>(millis()));
+   }
+
    writeEventQueue(q, *state_);
 
    // Normal transitions keep the plain coalescing semantics.

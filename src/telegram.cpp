@@ -888,6 +888,29 @@ Telegram::EditResult Telegram::editMessageText(int32_t messageId, const String &
       return EditResult::Gone;
    }
 
+   // Recusas PERMANENTES desta edicao (achado F29): nenhum retry as resolve, e enquanto o job ficasse na
+   // cabeca da fila de edicoes ele seria tentado a cada 15 min para sempre. Sao reportadas como Gone
+   // ("nada a editar"), o que faz o job sair da fila; o texto original permanece no chat.
+   //   403 - bot sem direito de editar a mensagem (ou removido do chat);
+   //   400 "message can't be edited" - mensagem antiga demais ou de tipo nao editavel;
+   //   400 "message_id_invalid" - id inutilizavel para edicao;
+   //   400 "message is too long" / "message text is empty" - o substituto nunca sera aceito.
+   // Erros de CONFIGURACAO (401 token invalido, 409 webhook) continuam Failed: corrigir a credencial volta
+   // a funcionar e nao faz sentido perder o job por isso.
+   if (errorCode == 403) {
+      Serial.printf("[%lu] TG: editMessageText impossivel (sem direito) id=%ld; edicao descartada\n", static_cast<unsigned long>(millis()),
+                    static_cast<long>(messageId));
+      return EditResult::Gone;
+   }
+
+   if (errorCode == 400 && (description.indexOf("message can't be edited") >= 0 || description.indexOf("message can not be edited") >= 0 ||
+                            description.indexOf("message_id_invalid") >= 0 || description.indexOf("message is too long") >= 0 ||
+                            description.indexOf("message text is empty") >= 0)) {
+      Serial.printf("[%lu] TG: editMessageText impossivel id=%ld description=\"%s\"; edicao descartada\n", static_cast<unsigned long>(millis()),
+                    static_cast<long>(messageId), description.c_str());
+      return EditResult::Gone;
+   }
+
    return EditResult::Failed;
 }
 

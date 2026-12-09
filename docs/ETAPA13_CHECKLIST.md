@@ -442,3 +442,28 @@ cresce de forma contínua (sem salto para zero) e que `ts` dos eventos acompanha
 operação; (c) deixar o aparelho ligado por mais de 49 dias (ensaio longo) e confirmar que o epoch publicado
 não retrocede.
 
+## 15. Revisão estática de dez/2026 - lote 4 (fila de avisos, queda transitória, estado inicial e edições)
+
+Quarto lote: consistência do que o chat mostra e do que o histórico registra. Layout persistido e contrato de
+telemetria inalterados.
+
+| # | Achado | Como ficou |
+|---|---|---|
+| F31 | **O terceiro evento alternado invertia a cronologia e fechava o chat no estado errado.** Em `tgEventPush()`, um evento com a mesma direção do primeiro apenas atualizava `pendingTs` **sem olhar a segunda posição**. Em `FALTA t0 → RETORNO t1 → FALTA t2` a fila ficava `FALTA@t2` + `RETORNO@t1`: o chat recebia a FALTA de t2 **antes** do RETORNO de t1 (fora de ordem, duração inválida) e terminava em "A LUZ VOLTOU" durante um apagão - e, como a FALTA não é reconciliada pelo estado, ela não seria reenviada depois | com duas posições e três eventos, o evento do **meio** é descartado (`droppedSecond`, registrado no Serial por `onRedeTransition`): fica `FALTA@t2`, com ordem cronológica e estado atual corretos (o par completo continua no ThingsBoard). `tg_event_queue.h` ganhou o campo transiente `droppedSecond` (não persistido) |
+| F32 | **Queda transitória com comutação do ATS deixava histórico e espelho no estado intermediário.** Durante a carência, a comutação (`rede=0, offgrid=1`) é uma transição confirmada e entra em `pending.bin` e na fila visual. Se a rede voltasse dentro dos 15 s, o cancelamento só atualizava `persisted.power` e retornava: o ThingsBoard e a linha de LEDs ficavam presos em `rede=0/offgrid=1` com a instalação já normalizada | nova flag de RAM `redeGraceSubEventRecorded` (zerada ao abrir/encerrar a janela e no boot): ao cancelar a carência, se houve sub-evento, o estado **atual** é registrado em `pending.bin` e na fila visual. O aviso FALTA/RETORNO continua suprimido — corrige-se histórico e espelho, não se anuncia evento |
+| F30 | **A supressão do estado inicial podia dessincronizar tudo.** Se as entradas oscilassem além de `INPUT_STABILIZE_MAX_MS` no boot, `reconcileBoot()` gravava o estado **provisório** e o `InputMonitor` suprimia a primeira composição completa (`initialStatePending_`): `persisted.power` ficava preso no provisório, podendo omitir uma FALTA real e manter o `alive` com a rede caída | a supressão foi removida (`initialStatePending_` deixou de existir). O `main.cpp` já descarta o evento redundante com `samePowerState()`; se o estado estabilizado for outro, ele vira transição normalmente |
+| F29 | **Recusa permanente de edição ficava na fila para sempre.** `editMessageText()` devolvia `Failed` para erros que nenhum retry resolve (403 sem direito, 400 "message can't be edited"/`message_id_invalid`/"too long"), então o job ficava na cabeça da fila de edições, tentando a cada 15 min indefinidamente | essas recusas passam a ser `EditResult::Gone` ("nada a editar"), o que faz o job sair da fila com log explícito (`edicao descartada`); o texto original permanece no chat. Erros de **configuração** (401 token, 409 webhook) continuam `Failed`, para o job não ser perdido enquanto a credencial estiver errada |
+
+| Item | Valor |
+|---|---|
+| Harness | `testTgEventQueue()` reescrito para a política do terceiro evento (+8 verificações, inclui o espelho `RETORNO → FALTA → RETORNO`) - **866 verificações, 0 falhas** (827 sem ArduinoJson) |
+| Build | `SUCCESS`, 0 warnings, Flash 1.067.945 B (67,9%), RAM 51.208 B (15,6%) |
+| Persistência | `state.bin` 1244 B e `pending.bin` RDG2 inalterados - sem migração |
+
+**A confirmar em placa**: (a) três quedas/retornos em sequência rápida (jumper no GPIO25) - o chat deve
+terminar no estado real e o log deve registrar `terceiro evento alternado`; (b) queda de ~5 s com comutação
+do ATS: após a rede voltar, ThingsBoard e a linha de LEDs devem mostrar o estado normalizado, **sem** aviso
+de FALTA; (c) ligar o aparelho com os contatos oscilando por mais de 1 s: o estado publicado deve convergir
+para o real; (d) apagar um sticker cuja mensagem já não é editável (antiga) - o job deve sair da fila com
+`edicao descartada` em vez de repetir.
+

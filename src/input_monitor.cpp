@@ -39,9 +39,11 @@ void InputMonitor::begin() {
 
    rebuild();
 
-   // If the bounded wait expired mid-debounce, the first complete composite is
-   // the boot baseline, not an electrical transition. Suppress that one update.
-   initialStatePending_ = !group_.settled();
+   // Se a espera limitada venceu no meio de um debounce, o estado acima e' PROVISORIO. A primeira
+   // composicao completa NAO e' mais suprimida (achado F30): main.cpp ja' descarta o evento redundante com
+   // samePowerState() e, quando o estado estabilizado e' OUTRO, ele precisa virar transicao - suprimir
+   // deixava persisted.power preso no provisorio do boot (podia omitir uma FALTA real e manter o "alive"
+   // com a rede caida).
    changed_ = false;
 }
 
@@ -62,13 +64,6 @@ void InputMonitor::update(uint32_t now) {
 
    if (group_.sample(levels, now)) {
       changed_ = true;
-   }
-
-   if (initialStatePending_ && group_.settled()) {
-      rebuild();
-      changed_ = false;
-      initialStatePending_ = false;
-      return;
    }
 
    if (changed_) {

@@ -25,7 +25,6 @@ private:
    InputGroup group_{};
    PowerState state_{};
    bool changed_ = false;
-   bool initialStatePending_ = false;
 
    void readLevels(bool levels[InputGroup::COUNT]) const;
    void rebuild();

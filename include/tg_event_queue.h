@@ -27,6 +27,11 @@ struct TgEventQueue {
    bool second = false;       // ha evento na segunda posicao
    bool secondRede = false;   // direcao do evento 2
    Timestamp secondTs{};      // instante do evento 2
+
+   // TRANSITORIO (nao e' persistido nem lido de PersistedState): true quando ESTE push descartou o evento
+   // da segunda posicao, para o chamador registrar no Serial. readEventQueue() monta um struct novo a
+   // cada uso, portanto o campo sempre nasce false - ele descreve o push atual, nao um historico.
+   bool droppedSecond = false;
 };
 
 // Enfileira um evento confirmado. `rede` e' o valor de redeDisponivel NO INSTANTE do evento (true =
@@ -41,6 +46,19 @@ inline TgEventQueue tgEventPush(TgEventQueue q, bool rede, const Timestamp &ts) 
    }
 
    if (q.pendingRede == rede) {
+      // Terceiro evento alternado (achado F31): FALTA t0 -> RETORNO t1 -> FALTA t2. A primeira posicao
+      // continua com FALTA, mas sua direcao agora e' a do evento MAIS NOVO; manter o RETORNO de t1 na
+      // segunda posicao faria o chat receber "FALTOU LUZ" (t2) e depois "A LUZ VOLTOU" (t1) - fora de
+      // ordem, com duracao invalida, e terminando num estado que NAO e' o atual (apagao). Com duas
+      // posicoes e tres eventos, sacrifica-se o do MEIO: o instante final e' o mais recente, a ordem
+      // cronologica se mantem e o chat fecha no estado atual. O ThingsBoard guarda o par completo.
+      if (q.second) {
+         q.second = false;
+         q.secondRede = false;
+         q.secondTs = Timestamp{};
+         q.droppedSecond = true;
+      }
+
       q.pendingTs = ts;
       return q;
    }

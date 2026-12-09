@@ -754,19 +754,34 @@ void testTgEventQueue() {
    EXPECT(!same.second);
    EXPECT(same.pendingTs.value == 1005);
 
-   // Terceiro evento (FALTA, RETORNO, FALTA): o par sobrevive com o instante mais recente de cada lado.
+   // Terceiro evento alternado (FALTA t0, RETORNO t1, FALTA t2), achado F31: com duas posicoes, o evento
+   // do MEIO e' descartado. Manter o par enviaria FALTA(t2) ANTES de RETORNO(t1) - fora de ordem, com
+   // duracao invalida - e o chat terminaria em "A LUZ VOLTOU" durante um apagao. Fica FALTA(t2): ordem
+   // cronologica e estado atual corretos; o par completo continua no ThingsBoard.
    Timestamp fallTs3 = fallTs;
    fallTs3.value = 1099;
+
    q = TgEventQueue{};
    q = tgEventPush(q, false, fallTs);
    q = tgEventPush(q, true, retTs);
-   q = tgEventPush(q, false, fallTs3);
-   EXPECT(q.pending);
-   EXPECT(!q.pendingRede);
-   EXPECT(q.second);
-   EXPECT(q.secondRede);
-   EXPECT(q.pendingTs.value == 1099);
-   EXPECT(q.secondTs.value == 1015);
+   EXPECT(!q.droppedSecond); // ainda e' um par normal
+
+   TgEventQueue third = tgEventPush(q, false, fallTs3);
+   EXPECT(third.pending);
+   EXPECT(!third.pendingRede);
+   EXPECT(third.pendingTs.value == 1099); // instante mais recente
+   EXPECT(!third.second);                 // o RETORNO do meio saiu
+   EXPECT(third.droppedSecond);           // e o descarte e' reportado
+
+   // Espelho do mesmo caso (RETORNO t0, FALTA t1, RETORNO t2): idem, fecha em RETORNO(t2).
+   Timestamp retTs3 = retTs;
+   retTs3.value = 1105;
+   TgEventQueue mirror = tgEventPush(tgEventPush(tgEventPush(TgEventQueue{}, true, retTs), false, fallTs2), true, retTs3);
+   EXPECT(mirror.pending);
+   EXPECT(mirror.pendingRede);
+   EXPECT(mirror.pendingTs.value == 1105);
+   EXPECT(!mirror.second);
+   EXPECT(mirror.droppedSecond);
 
    // Reconciliacao: sem segundo evento e com o estado divergente do entregue, a posicao 1 e' re-armada
    // na direcao do estado (o RETORNO que ficou sem aviso).

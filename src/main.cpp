@@ -86,6 +86,11 @@ uint32_t lastAlive = 0;
 uint32_t lastSavedHead = 0;
 uint32_t redeFailGraceMillis = 0;
 PowerState redeFailState{};
+// RAM only: true when a CONFIRMED transition was recorded (ThingsBoard + visual queue) while the grace
+// window was open - the ATS transfer that follows a fall, for example. If the mains then returns inside
+// the window, that intermediate state is already published and has to be corrected with the current one
+// (achado F32); otherwise ThingsBoard and the chat stay stuck in it.
+bool redeGraceSubEventRecorded = false;
 // Diagnostic evidence for the "network never stops the acquisition" acceptance: the largest interval
 // ever observed between two samples of the 100 ms loop.
 uint32_t maxSampleGap = 0;
@@ -599,6 +604,10 @@ void serviceRedeFailGrace() {
 
    persisted.redeFailGraceActive = false;
 
+   // A carencia terminou em FALTA confirmada: os sub-eventos publicados durante a janela pertencem a esta
+   // queda (que agora e' real), entao nao ha nada a corrigir depois (achado F32).
+   redeGraceSubEventRecorded = false;
+
    // Defensivo: onTimeSynced() roda UMA vez por sessao. Se naquele instante a referencia de relogio
    // ainda nao existia (rede subiu depois do sync, ou o carimbo veio de uma sessao anterior e foi
    // rebaixado), a FALTA entraria em pending.bin como SessionMillis e publishPendingTb() pararia nela:
@@ -648,6 +657,7 @@ void handleTransition(const PowerState &current, const Timestamp &ts) {
          persisted.redeFailStarted = ts;
          redeFailGraceMillis = millis();
          redeFailState = current; // state of the fall instant (the FALTA is back-dated to it)
+         redeGraceSubEventRecorded = false; // janela nova: nada foi publicado dentro dela ainda
 
          Serial.printf("[%lu] REDE: queda detectada (graca %lums) ts kind=%s value=%u\n", static_cast<unsigned long>(millis()),
                        static_cast<unsigned long>(REDE_FAIL_GRACE_MS), tsKindText(ts.kind), static_cast<unsigned>(ts.value));
@@ -665,6 +675,19 @@ void handleTransition(const PowerState &current, const Timestamp &ts) {
 
       Serial.printf("[%lu] REDE: queda transitoria descartada (graca cancelada)\n", static_cast<unsigned long>(millis()));
 
+      // Achado F32: se o ATS comutou DURANTE a carencia, o ThingsBoard e a fila visual ja' receberam esse
+      // estado intermediario (por exemplo "rede=0 offgrid=1"). Sem registrar o estado ATUAL eles ficariam
+      // presos nele depois de a instalacao voltar para a rede. O aviso FALTA/RETORNO continua suprimido (a
+      // queda foi transitoria): aqui se corrige HISTORICO e ESPELHO, nao se anuncia evento.
+      if (redeGraceSubEventRecorded) {
+         enqueue(current, ts);
+         enqueueVisual(current);
+
+         Serial.printf("[%lu] REDE: estado atual registrado apos a queda transitoria (corrige historico/espelho)\n",
+                       static_cast<unsigned long>(millis()));
+      }
+
+      redeGraceSubEventRecorded = false;
       persisted.power = current;
       saveState();
       return;
@@ -672,6 +695,13 @@ void handleTransition(const PowerState &current, const Timestamp &ts) {
 
    enqueue(current, ts);
    enqueueVisual(current); // the confirmed transition snapshot (state at this instant)
+
+   // Uma transicao confirmada DURANTE a carencia (o ATS comutou, por exemplo) ja' foi publicada; se a rede
+   // voltar antes de a carencia vencer, ela precisa ser corrigida pelo estado atual (bloco acima, F32).
+   if (persisted.redeFailGraceActive) {
+      redeGraceSubEventRecorded = true;
+   }
+
    persisted.power = current;
 
    if (redeChanged) {
