@@ -833,7 +833,39 @@ Janela `19:10:47` -> `21:10:47` (7200 s), uptime `116.629` -> `7.302.654` ms, **
 | ThingsBoard | **0 tentativas de conexao em 2 h** (sessao MQTT nunca caiu), **4** chamadas de servico da fila com `ok=1`, **0** falhas de publish |
 | Eventos de entrada | nenhum no periodo (entradas estaveis), como esperado |
 
-### Limitacoes e observacoes do conjunto
+### Indisponibilidade de rede real (09/12/2026, 900 s, 07:44-07:59)
+
+Evento nao induzido: queda de energia (boot #24, `POWERON_RESET`, sessao anterior de **5.104 s**) seguida,
+aos ~378 s, de uma indisponibilidade de rede de ~90 s que derrubou DNS, Telegram e Wi-Fi.
+
+Comportamento correto observado:
+
+| Item | Evidencia |
+|---|---|
+| Queda de energia | `BOOT: registro #24 \| execucao anterior: sim (5104s, heap 195584, min 118340, rssi -64)`, `boot_reason=1 (Energizacao)`, aviso id=920 e o anterior (912) apagado |
+| Relogio | `RELOGIO: sincronizado via NTP` e `HISTORICO: timestamps de sessao convertidos para Epoch` (`ordem=ok`, ts=1796813068233) |
+| ThingsBoard fora do ar | DNS de `mqtt.datalog.top` falhou 3x; backoff **10 -> 20 -> 40 s**; reconectou em **2,25 s** quando a rede voltou |
+| Telegram fora do ar | 5 `CONNECT_FAIL` (`start_ssl_client: -1`, ~2 s), sempre recuperados no ciclo seguinte |
+| Wi-Fi | 2 quedas (`REDE: sem conexao (status=DISCONNECTED)`), reconexao em **4,6 s** e **10,5 s**; aquisicao continuou |
+| Integridade | `pending.bin` voltou a 4 B (0 reg), `gaps=0`, sem reinicio por watchdog em nenhum momento |
+
+Achados (detalhe e severidade em `docs/ETAPA13_CHECKLIST.md`, secao 7):
+
+- **F1 (P2) - falha de DNS bloqueia o loop por 13-15 s**: `WiFiClientSecure::connect()` resolve por
+  `hostByName()` e, sem internet, espera o timeout do lwIP. As 3 tentativas custaram **13,3 / 14,0 /
+  6,9 s** e cegaram a amostragem por **15,4 / 14,0 / 7,0 s** (`LOOP: maior intervalo = 15444 ms`). E'
+  pior que qualquer bloqueio em operacao normal (~9,5 s) e o core 2.0.17 nao oferece
+  `WiFi.setDnsTimeout()`. Decisao pendente entre saltar o backoff ao teto apos uma falha longa, condicionar
+  a tentativa a um sinal recente de rede, ou documentar como paridade.
+- **F2 (P3)** - duas linhas `[E][vfs]` por esvaziamento da fila (`resetQueueKeepingHeader()` =
+  `reset()` + `begin()`; o `open()` falha e loga antes de o cabecalho ser recriado). Funcional; correcao
+  simples (truncar com `"w"` e gravar o cabecalho numa operacao).
+- **F3 (P3)** - ruido do driver (`sta is connecting, return error`, `begin(): connect failed!`) quando o
+  retry coincide com uma tentativa em curso; nao afetou a reconexao.
+- **F4/F5 (informativos)** - sem particao de coredump na tabela aprovada; `ssl_code` 48 -> 49 e' o ultimo
+  codigo interno do core e nao teve efeito (todas as chamadas responderam `http=200`).
+
+
 
 - **A entrega ao ThingsBoard nao e' observavel pelo Serial**: `Telemetry::publishHeartbeat()` e
   `publish()` nao logam sucesso nem falha - comportamento **identico ao da origem**, portanto paridade e
