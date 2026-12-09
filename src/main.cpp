@@ -99,6 +99,10 @@ bool tgPhaseStuck = false; // diagnostic mirror of the last evaluation
 // Diagnostic-only: defined below, used by the command gate.
 const char *phaseName(uint8_t phase);
 
+// "Rodou ..." of the PREVIOUS run (uptime/heap/RSSI at its last NVS checkpoint, MoniRes pattern).
+// Defined below; shared by the boot notice (test mode) and the /s reply, so the two never disagree.
+void formatPreviousRun(char *out, size_t outSize);
+
 // Telegram retry gate shared by the boot notice and (later, Etapa 11) the visual line. A failed send
 // must not be repeated on every loop pass: each attempt is a TLS round-trip and a group chat accepts
 // only 20 messages per minute, so a burst only adds 429 (message flood) to the original problem.
@@ -968,8 +972,14 @@ void handleTelegramCommands(uint32_t now) {
    // sem versao nova responde com a verdade e o aparelho continua. So quando ha versao posterior (ou
    // quando o modo de bancada aponta uma URL) o pedido e' persistido e o aparelho reinicia - a
    // instalacao em si roda no boot seguinte, com o heap limpo (runPendingOtaIfRequested()).
-   if (telegram.commandOtaRequested()) {
-      Serial.println("Comando /ota recebido. Verificando versao publicada.");
+   //
+   // `/ota force` (1.7.7) dispensa a COMPARACAO de versao: reinstala a release publicada mesmo que ela
+   // seja igual ou anterior a instalada (recuperar uma gravacao suspeita ou voltar a uma versao). A tag
+   // continua tendo de ser valida e trazer o asset; so' a comparacao e' ignorada.
+   bool otaForce = false;
+
+   if (telegram.commandOtaRequested(otaForce)) {
+      Serial.printf("Comando /ota%s recebido. Verificando versao publicada.\n", otaForce ? " force" : "");
 
       // Libera o contexto TLS do ThingsBoard antes da checagem: dois clientes TLS ao mesmo tempo
       // fragmentam o heap, e a checagem precisa de espaco para o JSON.
@@ -978,18 +988,33 @@ void handleTelegramCommands(uint32_t now) {
       String remoteVersion;
       String assetUrl;
 
-      const Ota::VersionStatus version = ota.checkVersion(remoteVersion, assetUrl);
+      const Ota::VersionStatus version = ota.checkVersion(remoteVersion, assetUrl, otaForce);
 
       if (version == Ota::VersionStatus::Unknown) {
          Serial.println("OTA: versao remota indisponivel; atualizacao nao iniciada.");
          telegram.sendText("Não foi possível verificar a versão disponível no GitHub. Atualização não iniciada.");
       } else if (version == Ota::VersionStatus::UpToDate) {
-         Serial.printf("OTA: ja atualizado (instalada=%s remota=%s)\n", FIRMWARE_VERSION, remoteVersion.c_str());
-         telegram.sendText(String("MoniDG já está atualizado.\nVersão: ") + FIRMWARE_VERSION);
+         if (otaForce) {
+            // Com force so' chega aqui uma tag INVALIDA (rascunho/pre-lancamento ja' sao recusados antes):
+            // nada foi instalado e a mensagem diz por que, em vez de fingir que atualizou.
+            Serial.printf("OTA: force sem instalacao (tag remota invalida: \"%s\")\n", remoteVersion.c_str());
+            telegram.sendText(String("Forçado, mas a versão publicada (") + remoteVersion +
+                              ") não é uma versão válida. Nada foi instalado.");
+         } else {
+            Serial.printf("OTA: ja atualizado (instalada=%s remota=%s)\n", FIRMWARE_VERSION, remoteVersion.c_str());
+            telegram.sendText(String("MoniDG já está atualizado.\nVersão: ") + FIRMWARE_VERSION);
+         }
       } else {
-         Serial.printf("OTA: nova versao %s (instalada %s); pedido persistido\n", remoteVersion.c_str(), FIRMWARE_VERSION);
+         Serial.printf("OTA: %s %s (instalada %s); pedido persistido\n", otaForce ? "reinstalando" : "nova versao", remoteVersion.c_str(),
+                       FIRMWARE_VERSION);
 
-         telegram.sendText(String("Nova versão disponível: ") + remoteVersion + " (instalada: " + FIRMWARE_VERSION + "). Reiniciando para atualizar.");
+         if (otaForce) {
+            telegram.sendText(String("Reinstalando a versão publicada: ") + remoteVersion + " (instalada: " + FIRMWARE_VERSION +
+                              "). Reiniciando para atualizar.");
+         } else {
+            telegram.sendText(String("Nova versão disponível: ") + remoteVersion + " (instalada: " + FIRMWARE_VERSION +
+                              "). Reiniciando para atualizar.");
+         }
 
          // Persist the offset BEFORE the reboot so the same /ota is not delivered again, then the
          // request. The install itself runs on the next boot (clean heap).
@@ -1020,18 +1045,65 @@ void handleTelegramCommands(uint32_t now) {
    if (telegram.commandStatusRequested()) {
       Serial.println("Comando /s recebido.");
 
-      // Read-only diagnostic reply. The four states come from the SAME source used by the monitoring
-      // (InputGroup::state() -> PowerState), the version from FIRMWARE_VERSION and the uptime from
-      // millis() (monotonic). Nothing is persisted, the device is not reset and no external service is
-      // needed. Posted silently, like the LED state line.
-      char message[512];
-      buildStatusMessage(inputs.state(), FIRMWARE_VERSION, millis(), message, sizeof(message));
+      // Read-only diagnostic reply. Traz, sob demanda, o diagnostico que o aviso de boot de producao
+      // deixou de publicar em toda reinicializacao (motivo, execucao anterior, rede, heap, hora). Os
+      // quatro estados vem da MESMA fonte usada pelo monitoramento (InputGroup::state() -> PowerState),
+      // a versao de FIRMWARE_VERSION e o uptime de millis() (monotonico). Nada e' persistido, o aparelho
+      // nao reinicia e nenhum servico externo e' necessario. Enviado em silencio, como a linha de LEDs.
+      StatusInfo info;
+      info.deviceId = DEVICE_ID;
+      info.version = FIRMWARE_VERSION;
+      info.bootCount = static_cast<unsigned long>(bootCount);
+      info.bootReason = rebootReasonDescription(bootReasonCode);
+      info.uptimeMs = millis();
+
+      char ran[96];
+      formatPreviousRun(ran, sizeof(ran));
+      info.previousRun = ran;
+
+      info.wifiUp = wifi.connected();
+      const String ip = info.wifiUp ? wifi.localIp() : String();
+      info.ip = ip.c_str();
+      info.rssi = static_cast<int>(wifi.rssi());
+
+      info.freeHeap = ESP.getFreeHeap();
+      info.minFreeHeap = ESP.getMinFreeHeap();
+
+      char stamp[40];
+
+      if (timeSource.synced()) {
+         TimeSource::formatBrasilia(timeSource.now().value, stamp, sizeof(stamp));
+         info.clockText = stamp;
+      } else {
+         // Mesma honestidade do aviso de boot: sem referencia de relogio a linha diz isso em vez de
+         // imprimir um instante inventado.
+         info.clockText = "sem NTP (sincroniza depois)";
+      }
+
+      char message[640];
+      buildStatusMessage(inputs.state(), info, message, sizeof(message));
 
       int32_t messageId = 0;
 
       const bool ok = telegram.sendText(String(message), messageId, true);
 
       Serial.printf("[%lu] TG: status /s enviado resultado=%s id=%ld\n", static_cast<unsigned long>(millis()), ok ? "OK" : "FALHA",
+                    static_cast<long>(messageId));
+   }
+
+   if (telegram.commandHelpRequested()) {
+      Serial.println("Comando /help recebido.");
+
+      // Lista dos comandos, no mesmo molde do MoniRes_ESP32 (include/status_msg.h, puro e coberto pelo
+      // harness). Enviada em silencio, como o /s: e' uma resposta a um pedido explicito, nao um aviso.
+      char message[512];
+      buildHelpMessage(message, sizeof(message));
+
+      int32_t messageId = 0;
+
+      const bool ok = telegram.sendText(String(message), messageId, true);
+
+      Serial.printf("[%lu] TG: ajuda /help enviada resultado=%s id=%ld\n", static_cast<unsigned long>(millis()), ok ? "OK" : "FALHA",
                     static_cast<long>(messageId));
    }
 }
@@ -1103,11 +1175,44 @@ bool resolvePendingDelete(int32_t &pendingId, const char *label) {
 }
 
 
-// Boot notice text. The origin sends "reiniciado / versao / motivo"; here the basic diagnostics that
-// MoniRes shows are added (device id, network, heap, local time and the four states), all of which are
-// already known a few seconds after boot and cost nothing to read.
+// "Rodou ..." of the previous run: the uptime/heap/RSSI it reported at its last NVS checkpoint
+// (MoniRes pattern). Without a previous record the text says so instead of lying.
+void formatPreviousRun(char *out, size_t outSize) {
+   if (lastRun.valid) {
+      const uint32_t totalMin = lastRun.uptimeS / 60UL;
+      snprintf(out, outSize, "%luh %02lum, heap %uk (min %uk), RSSI %d", static_cast<unsigned long>(totalMin / 60UL),
+               static_cast<unsigned long>(totalMin % 60UL), static_cast<unsigned>(lastRun.freeHeap / 1024U),
+               static_cast<unsigned>(lastRun.minFreeHeap / 1024U), static_cast<int>(lastRun.rssi));
+      return;
+   }
+
+   snprintf(out, outSize, "primeira execucao registrada");
+}
+
+// Boot notice text (Telegram), different per environment (1.7.7):
+//
+//   PRODUCAO (TEST_MODE false) - o minimo que identifica o evento, tres linhas:
+//       MoniDG reiniciado
+//       Motivo: Energização
+//       Firmware: <versao instalada>
+//
+//   TESTE (TEST_MODE true) - o banner completo de bancada: dispositivo/contador de boots, motivo,
+//   execucao anterior, rede (IP/RSSI), heap, hora e os quatro estados, como antes.
+//
+// O restante do banner nao se perdeu: ele vive no /s, sob demanda, em vez de em toda reinicializacao.
+// A nota de FALHA de OTA aparece nos dois modos - e' um evento operacional (o operador pediu /ota e a
+// imagem nao entrou) e omiti-la faria o chat mentir sobre a atualizacao.
 String buildBootMessage() {
+   const char *reason = rebootReasonDescription(bootReasonCode);
+   const char *otaNote = otaFailedThisBoot ? "\nOTA: tentativa falhou - imagem atual mantida" : "";
+
    char line[512];
+
+   if (!TEST_MODE) {
+      snprintf(line, sizeof(line), "MoniDG reiniciado\nMotivo: %s\nFirmware: %s%s", reason, FIRMWARE_VERSION, otaNote);
+      return String(line);
+   }
+
    char when[40];
 
    if (timeSource.synced()) {
@@ -1122,26 +1227,15 @@ String buildBootMessage() {
 
    const PowerState &s = inputs.state();
 
-   // "Rodou" comes from the NVS boot record: the uptime/heap/RSSI of the PREVIOUS run at its last
-   // checkpoint (MoniRes pattern). Without a previous record the line says so instead of lying.
-   char ran[80];
-
-   if (lastRun.valid) {
-      const uint32_t totalMin = lastRun.uptimeS / 60UL;
-      snprintf(ran, sizeof(ran), "%luh %02lum, heap %uk (min %uk), RSSI %d", static_cast<unsigned long>(totalMin / 60UL),
-               static_cast<unsigned long>(totalMin % 60UL), static_cast<unsigned>(lastRun.freeHeap / 1024U),
-               static_cast<unsigned>(lastRun.minFreeHeap / 1024U), static_cast<int>(lastRun.rssi));
-   } else {
-      snprintf(ran, sizeof(ran), "primeira execucao registrada");
-   }
+   char ran[96];
+   formatPreviousRun(ran, sizeof(ran));
 
    snprintf(line, sizeof(line),
             "MoniDG reiniciado (dev %s, boot #%lu)\nFirmware: %s\nMotivo: %s\nRodou: %s\nRede: %s (%d dBm)\nHeap: %uk livre, min %uk\n"
             "Hora: %s\nEstado: rede=%d alim=%d offgrid=%d gerador=%d%s",
-            DEVICE_ID, static_cast<unsigned long>(bootCount), FIRMWARE_VERSION, rebootReasonDescription(bootReasonCode), ran, wifi.localIp().c_str(),
+            DEVICE_ID, static_cast<unsigned long>(bootCount), FIRMWARE_VERSION, reason, ran, wifi.localIp().c_str(),
             static_cast<int>(wifi.rssi()), static_cast<unsigned>(ESP.getFreeHeap() / 1024U), static_cast<unsigned>(ESP.getMinFreeHeap() / 1024U), when,
-            s.redeDisponivel ? 1 : 0, s.alimentacaoRede ? 1 : 0, s.alimentacaoOffgrid ? 1 : 0, s.alimentacaoGerador ? 1 : 0,
-            otaFailedThisBoot ? "\nOTA: tentativa falhou - imagem atual mantida" : "");
+            s.redeDisponivel ? 1 : 0, s.alimentacaoRede ? 1 : 0, s.alimentacaoOffgrid ? 1 : 0, s.alimentacaoGerador ? 1 : 0, otaNote);
 
    return String(line);
 }

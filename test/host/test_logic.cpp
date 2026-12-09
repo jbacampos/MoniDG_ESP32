@@ -1324,13 +1324,33 @@ void testTgCommandParsing() {
    EXPECT(classifyTgCommand("/reboot") == TgCommand::Reboot);
    EXPECT(classifyTgCommand("/ota") == TgCommand::Ota);
 
-   // Anything that is not one of the three exact commands is ignored.
+   // 1.7.7: /help | /h (o mesmo par do MoniRes_ESP32).
+   EXPECT(classifyTgCommand("/help") == TgCommand::Help);
+   EXPECT(classifyTgCommand("/h") == TgCommand::Help);
+
+   // 1.7.7: /ota force - o UNICO argumento aceito pelo /ota. Espacos repetidos sao separadores.
+   EXPECT(classifyTgCommand("/ota force") == TgCommand::OtaForce);
+   EXPECT(classifyTgCommand("/ota  force") == TgCommand::OtaForce);
+
+   // Qualquer outro argumento INVALIDA o comando (nada e' instalado por engano).
+   EXPECT(classifyTgCommand("/ota now") == TgCommand::None);
+   EXPECT(classifyTgCommand("/ota force now") == TgCommand::None);
+   EXPECT(classifyTgCommand("/otaforce") == TgCommand::None);
+   EXPECT(classifyTgCommand("/otaf") == TgCommand::None);
+   EXPECT(classifyTgCommand("/help me") == TgCommand::None);
+   EXPECT(classifyTgCommand("/h now") == TgCommand::None);
+   EXPECT(classifyTgCommand("/reboot now") == TgCommand::None);
+
+   // Anything that is not one of the exact commands is ignored.
    EXPECT(classifyTgCommand("/sstatus") == TgCommand::None);
    EXPECT(classifyTgCommand("/sx") == TgCommand::None);
+   EXPECT(classifyTgCommand("/hx") == TgCommand::None);
    EXPECT(classifyTgCommand("/") == TgCommand::None);
    EXPECT(classifyTgCommand("") == TgCommand::None);
    EXPECT(classifyTgCommand("/s now") == TgCommand::None);
+   // Enderecamento a bot nao existe (mesma regra do MoniRes_ESP32).
    EXPECT(classifyTgCommand("/s@MonitoraBot") == TgCommand::None);
+   EXPECT(classifyTgCommand("/ota@MonitoraBot force") == TgCommand::None);
    EXPECT(classifyTgCommand(nullptr) == TgCommand::None);
 }
 
@@ -1375,26 +1395,90 @@ void testStatusMessage() {
    energyIndicators(makeState(false, false, false, false), buf, sizeof(buf));
    EXPECT(strcmp(buf, "\xE2\x9A\xAA \xE2\x9A\xAA \xE2\x9A\xAA \xE2\x9A\xAA") == 0); // all off
 
-   // Whole message: a leading blank line, the version (a parameter), the uptime and the Energia line.
+   // Whole message (1.7.7): the boot diagnostics that the production boot notice stopped publishing,
+   // on demand, plus the version, the uptime and the Energia line.
    const uint32_t uptime = ((3UL * 24UL * 60UL + 7UL * 60UL + 42UL) * 60UL + 25UL) * 1000UL; // 3d 7h 42m 25s
    const PowerState s = makeState(true, true, false, false);
 
-   char msg[512];
-   buildStatusMessage(s, "1.6.0", uptime, msg, sizeof(msg));
+   StatusInfo info;
+   info.deviceId = "DG-01";
+   info.version = "1.6.0";
+   info.bootCount = 43;
+   info.bootReason = "Energização";
+   info.previousRun = "1h 25m, heap 189k (min 114k), RSSI -79";
+   info.uptimeMs = uptime;
+   info.wifiUp = true;
+   info.ip = "192.168.68.61";
+   info.rssi = -64;
+   info.freeHeap = 234352;
+   info.minFreeHeap = 227656;
+   info.clockText = "13:30";
 
-   EXPECT(msg[0] == '\n'); // the first line is blank
+   char msg[768];
+   buildStatusMessage(s, info, msg, sizeof(msg));
+
+   EXPECT(strstr(msg, "MoniDG DG-01 | boot #43") != nullptr);
    EXPECT(strstr(msg, "\nFirmware: 1.6.0") != nullptr);
-   EXPECT(strstr(msg, "\n\nUptime: 3d 7h 42m 25s") != nullptr);
-   EXPECT(strstr(msg, "\n\nEnergia: \xF0\x9F\x9F\xA2 \xF0\x9F\x94\xB5 \xE2\x9A\xAA \xE2\x9A\xAA") != nullptr);
+   EXPECT(strstr(msg, "\nMotivo: Energização") != nullptr);
+   EXPECT(strstr(msg, "\nRodou antes: 1h 25m, heap 189k (min 114k), RSSI -79") != nullptr);
+   EXPECT(strstr(msg, "\nUptime: 3d 7h 42m 25s") != nullptr);
+   EXPECT(strstr(msg, "\nRede: 192.168.68.61 (-64 dBm)") != nullptr);
+   EXPECT(strstr(msg, "\nHeap: 228k livre, min 222k") != nullptr);
+   EXPECT(strstr(msg, "\nHora: 13:30") != nullptr);
+   EXPECT(strstr(msg, "\nEnergia: \xF0\x9F\x9F\xA2 \xF0\x9F\x94\xB5 \xE2\x9A\xAA \xE2\x9A\xAA") != nullptr);
+   EXPECT(strstr(msg, "\nEstado: rede=1 alim=1 offgrid=0 gerador=0") != nullptr);
    EXPECT(strstr(msg, "Estados atuais") == nullptr); // the textual listing is gone
 
-   // A different state flips exactly the matching indicators.
-   buildStatusMessage(makeState(false, false, true, true), "1.6.0", uptime, msg, sizeof(msg));
+   // Without Wi-Fi the network line says so instead of printing "0.0.0.0 (0 dBm)".
+   info.wifiUp = false;
+   info.ip = "";
+   info.rssi = 0;
+   buildStatusMessage(s, info, msg, sizeof(msg));
+   EXPECT(strstr(msg, "\nRede: sem conexao") != nullptr);
+   info.wifiUp = true;
+   info.ip = "192.168.68.61";
+   info.rssi = -64;
+
+   // A different state flips exactly the matching indicators and the numeric flags.
+   buildStatusMessage(makeState(false, false, true, true), info, msg, sizeof(msg));
    EXPECT(strstr(msg, "Energia: \xE2\x9A\xAA \xE2\x9A\xAA \xF0\x9F\x9F\xA1 \xF0\x9F\x94\xB4") != nullptr);
+   EXPECT(strstr(msg, "Estado: rede=0 alim=0 offgrid=1 gerador=1") != nullptr);
 
    // The version is a parameter of the builder (the firmware passes FIRMWARE_VERSION).
-   buildStatusMessage(s, "9.9.9", uptime, msg, sizeof(msg));
+   info.version = "9.9.9";
+   buildStatusMessage(s, info, msg, sizeof(msg));
    EXPECT(strstr(msg, "Firmware: 9.9.9") != nullptr);
+}
+
+// ---------------------------------------------------------------------------------------------
+// 1.7.7: /help | /h. The reply has to list EVERY command the parser accepts (include/tg_commands.h),
+// in the MoniRes_ESP32 mould: bold title, underlined group titles and " - " before the description.
+// ---------------------------------------------------------------------------------------------
+void testHelpMessage() {
+   char msg[640];
+   buildHelpMessage(msg, sizeof(msg));
+
+   EXPECT(strstr(msg, "<b>Comandos disponíveis</b>") != nullptr);
+   EXPECT(strstr(msg, "<u>Operacionais:</u>") != nullptr);
+   EXPECT(strstr(msg, "<u>Administrativos:</u>") != nullptr);
+
+   // Every accepted command is documented - the list cannot drift from the parser.
+   EXPECT(strstr(msg, "/help | /h - ") != nullptr);
+   EXPECT(strstr(msg, "\n/s - ") != nullptr);
+   EXPECT(strstr(msg, "\n/reboot - ") != nullptr);
+   EXPECT(strstr(msg, "\n/ota - ") != nullptr);
+   EXPECT(strstr(msg, "\n/ota force - ") != nullptr);
+
+   // The command written in the list is recognised with EXACTLY that text (no drift either way).
+   EXPECT(classifyTgCommand("/help") == TgCommand::Help);
+   EXPECT(classifyTgCommand("/s") == TgCommand::Status);
+   EXPECT(classifyTgCommand("/reboot") == TgCommand::Reboot);
+   EXPECT(classifyTgCommand("/ota") == TgCommand::Ota);
+   EXPECT(classifyTgCommand("/ota force") == TgCommand::OtaForce);
+
+   // Nothing else is advertised.
+   EXPECT(strstr(msg, "/status") == nullptr);
+   EXPECT(strstr(msg, "/reset") == nullptr);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1697,6 +1781,7 @@ int main() {
    testStickerFlow();
    testTgCommandParsing();
    testStatusMessage();
+   testHelpMessage();
    testBootReason();
    testAssetSelection();
    testEnvironmentSelection();

@@ -30,8 +30,11 @@ public:
 
    bool begin();
 
-   // Consulta a ultima release. Nao baixa imagem nem grava flash.
-   VersionStatus checkVersion(String &remoteVersion, String &assetUrl);
+   // Consulta a ultima release. Nao baixa imagem nem grava flash. `force` (do "/ota force") dispensa a
+   // COMPARACAO de versao: a release publicada e' aceita mesmo igual ou anterior a instalada
+   // (reinstalacao de uma gravacao suspeita ou rollback). A tag ainda tem de ser valida e trazer o
+   // asset - tag invalida, rascunho e pre-lancamento continuam barrados, com ou sem force.
+   VersionStatus checkVersion(String &remoteVersion, String &assetUrl, bool force);
 
    // Baixa e instala a imagem de `url`. Retorna false em qualquer falha (a imagem atual continua
    // valendo). Em sucesso retorna true e o CHAMADOR grava o marcador de boot OTA e reinicia.

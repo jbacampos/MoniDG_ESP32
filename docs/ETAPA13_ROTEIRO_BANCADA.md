@@ -27,26 +27,25 @@ Ferramentas criadas para este roteiro:
 cd "D:\João\OneDrive\Documentos\Arduino\MoniDG_ESP32"
 git status --porcelain              # tem que estar vazio
 git log --oneline -1                # c25c6e3 (ou mais novo)
-Get-Item dist\MoniDG.bin            # 1.068.320 B - binario pronto para publicar
+Get-Item dist\MoniDG.bin            # 1.070.688 B - binario pronto para publicar
 Test-Path "$env:TEMP\soak_e13.done" # True = ensaio terminou
 ```
 
-**Anotar**: versao instalada na placa (mande `/s` no chat: deve dizer `Versao: 1.7.6`).
+**Anotar**: versao instalada na placa (mande `/s` no chat: deve dizer `Firmware: 1.7.7`).
 
 ---
 
-## Fase 1 - Publicar a release v1.7.6 (10 min, no site do GitHub)
+## Fase 1 - Publicar a release v1.7.7 (10 min, no site do GitHub)
 
 1. Abra `https://github.com/jbacampos/MoniDG_ESP32/releases/new`.
-2. **Tag**: `v1.7.6` (criar a tag no publish, target `main`).
-3. **Titulo**: `MoniDG 1.7.6 - espelho de estado depois do aviso e retry sem falso "DNS morto"`.
-4. **Descricao** (sugestao): duas correcoes achadas na validacao em placa da 1.7.5. (a) A linha de estado
-   dos LEDs passou a esperar a carencia da queda e a sequencia FALTA/RETORNO: antes ela entrava no chat
-   ~20 s **antes** do "FALTOU LUZ!". (b) O salto do retry para 60 s deixou de usar a duracao total da
-   chamada e passou a usar so' a fase de conexao (DNS + handshake): uma resposta lenta do servidor
-   (`NO_DATA_TIMEOUT` de 8 s) nao e' mais tratada como rota morta, e a FALTA deixa de ficar 60 s na fila
-   (medido: `FALTA concluida total=76609ms`). Mantem a duracao da queda no RETORNO da 1.7.5.
-   A 1.7.5 nao chegou a ser publicada: esta release a substitui.
+2. **Tag**: `v1.7.7` (criar a tag no publish, target `main`).
+3. **Titulo**: `MoniDG 1.7.7 - /ota force, /help e aviso de boot por ambiente`.
+4. **Descricao** (sugestao): `/ota force` reinstala a release publicada mesmo igual ou anterior (a
+   comparacao de versao e' dispensada, mas a tag tem de ser valida e trazer o asset); novo `/help | /h`
+   listando os comandos no molde do MoniRes; o aviso de boot passa a ser de tres linhas em producao
+   (`MoniDG reiniciado` / `Motivo:` / `Firmware:`) e mantem o banner completo no modo de teste; e o `/s`
+   passa a mostrar o que saiu do banner (motivo do boot, execucao anterior, rede, heap, hora e os quatro
+   estados). A 1.7.5 e a 1.7.6 nao foram publicadas: esta release as substitui.
 5. **Anexe o arquivo** `dist\MoniDG.bin` - o nome do anexo tem que ser **exatamente `MoniDG.bin`**.
 6. Marque **Set as the latest release**. **Nao** deixe como *draft* nem marque *pre-release* (o firmware
    ignora os dois).
@@ -198,9 +197,12 @@ Com a captura aberta (`.\tools\captura_serial.ps1 -Seconds 900 -Out "$env:TEMP\c
 
 | Acao | Esperado |
 |---|---|
-| `/s` no chat | mensagem com `Versao: 1.7.6`, `Hora`, `Estado: rede=.. alim=.. offgrid=.. gerador=..` |
+| `/help` (e `/h`) no chat | lista com `Comandos disponíveis`, `Operacionais` / `Administrativos`, `/help | /h`, `/s`, `/reboot`, `/ota`, `/ota force`; Serial `TG UPD ITEM chat=MATCH class=HELP` e `TG: ajuda /help enviada resultado=OK` |
+| `/s` no chat | `MoniDG DG-01 \| boot #N`, `Firmware: 1.7.7`, `Motivo:`, `Rodou antes:`, `Uptime:`, `Rede:`, `Heap:`, `Hora:`, `Energia:`, `Estado: rede=.. alim=.. offgrid=.. gerador=..` |
 | `/reboot` no chat | aviso "Comando /reboot recebido", reinicia **uma vez** e nao repete o comando |
-| `/ota` no chat | `MoniDG já está atualizado. Versão: 1.7.6`, sem reiniciar |
+| `/ota` no chat | `MoniDG já está atualizado.` + `Versão: 1.7.7`, sem reiniciar |
+| `/ota force` no chat | `Reinstalando a versão publicada: 1.7.7 (instalada: 1.7.7). Reiniciando para atualizar.` e reinicia (Serial: `Comando /ota force recebido`, `OTA: reinstalando ...`, `OTA VER: ... force=1`) |
+| `/ota lixo` no chat | **nada acontece** (comando invalido; o Serial mostra `class=NONE`) |
 | Jumper GPIO25 -> 3V3 por **10 s** e soltar | **nada** no Telegram (carencia de 15 s) e nenhum LED de FALTA |
 | Jumper GPIO25 -> 3V3 por **40 s** | aviso **FALTA** com o **instante do inicio** (nao o do fim) e sticker de falta; a linha de LEDs entra **depois** do sticker e da mensagem (antes da 1.7.6 ela entrava ~20 s antes; log `TG: LEDs aguardando o aviso da queda`) |
 | Soltar o jumper | aviso **RETORNO** com a **duração da queda** (`⏳ Duração: 0m 40s`), **e depois** a linha visual de LEDs; `TG estado` mostra `fallSticker`/`retSticker` novos; depois do apagamento do sticker, o texto simplificado mantém a duração (`💡Energia voltou em ... após 0m 40s`) |
@@ -246,13 +248,16 @@ Com a captura aberta (`.\tools\captura_serial.ps1 -Seconds 900 -Out "$env:TEMP\c
 | duracao da queda | `TG: TEXT_RET duracao da queda=` e `Duração:` na mensagem (só na 1.7.5+) |
 | texto simplificado | `TG: sticker: texto simplificado id=N resultado=0 (com duracao)` |
 | pior heap | `minfree=` / `\| min ` |
-| comandos | `Comando /s recebido` / `/reboot` / `/ota` |
+| comandos | `Comando /s recebido` / `/reboot` / `/ota` / `/ota force recebido` / `/help recebido` |
+| classificacao do comando | `TG UPD ITEM chat=MATCH class=STATUS/HELP/OTA_FORCE/NONE` (só na 1.7.7+) |
+| resposta do /help | `TG: ajuda /help enviada resultado=OK id=N` (só na 1.7.7+) |
+| resposta do /s | `TG: status /s enviado resultado=OK id=N` + as linhas `Motivo:` / `Rodou antes:` / `Rede:` |
 
 ## Anexo B - Como reverter qualquer coisa
 
 | Situacao | Reversao |
 |---|---|
-| Gravou um build de teste e quer o oficial | `pio run -t upload` (o firmware do repo, 1.7.6) |
+| Gravou um build de teste e quer o oficial | `pio run -t upload` (o firmware do repo, 1.7.7) |
 | Alterou `include\secrets.h` | `Copy-Item include\secrets.h.bak include\secrets.h` (faca o `.bak` antes) |
 | Quer conferir o que mudou | `git status` / `git diff` |
 | Liberar a porta serial | fechar a janela da captura, ou `Stop-Process -Id <pid>` |
@@ -271,7 +276,9 @@ Com a captura aberta (`.\tools\captura_serial.ps1 -Seconds 900 -Out "$env:TEMP\c
 | 09/12 | 1 - release **v1.7.4** publicada | **NAO PUBLICADA** | superada pela 1.7.5 antes de publicar (asset `1.066.112 B`, F11+F15) |
 | 09/12 | 1 - release **v1.7.5** publicada | **NAO PUBLICADA** | superada pela 1.7.6 depois da validacao em placa (asset `1.068.016 B`, duracao da queda) |
 | 09/12 13:27 e 13:30 | 6 - regressao (build 1.7.5) | **falhou em dois pontos** | (a) o espelho `⚪ ⚪ 🟡 ⚪` entrou no chat ~20 s antes do "FALTOU LUZ!" (achado **F16**); (b) `deleteMessage` com `NO_DATA_TIMEOUT` de 8 s foi tratado como DNS morto e a FALTA saiu com `total=76609ms` (achado **F17**). Corrigidos na 1.7.6 |
-| 09/12 | 1 - release **v1.7.6** publicada | **PENDENTE** | asset `dist\MoniDG.bin` = 1.068.320 B (F16+F17); tag `v1.7.6` |
+| 09/12 | 1 - release **v1.7.6** publicada | **NAO PUBLICADA** | superada pela 1.7.7 antes de publicar (asset `1.068.320 B`, F16+F17) |
+| 09/12 | 1 - release **v1.7.7** publicada | **PENDENTE** | asset `dist\MoniDG.bin` = 1.070.688 B (`/ota force`, `/help`, aviso de boot por ambiente, `/s` ampliado); tag `v1.7.7` |
+| 09/12 | 6 - comandos na 1.7.7 | **PENDENTE** | conferir `/help`, `/s` com as linhas novas, `/ota` (ja atualizado) e `/ota force` (reinstala e reinicia); com `TEST_MODE = false`, o aviso de boot de tres linhas |
 | 09/12 | 3 e 6 - reexecutar na 1.7.6 | **PENDENTE** | conferir `TG: LEDs aguardando o aviso da queda`, a ordem aviso -> LEDs, e o retry de 3 s (sem rotulo de falha lenta) quando a conexao foi rapida |
 
 

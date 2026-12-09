@@ -57,7 +57,12 @@ public:
    DeleteResult deleteMessage(int32_t messageId);
 
    bool commandRebootRequested();
-   bool commandOtaRequested();
+   // True once when the authorised user sent "/ota"; `force` reports the "/ota force" variant, which
+   // installs the published release even when it is equal to or older than the running one.
+   bool commandOtaRequested(bool &force);
+   // True once when the authorised user sent "/help" or "/h". The reply is built and sent by the
+   // caller (main.cpp), which owns the command list.
+   bool commandHelpRequested();
    // True once when the authorised user sent "/s". The reply is built and sent by the caller
    // (main.cpp), which owns the current state and the uptime, exactly like /reboot and /ota.
    bool commandStatusRequested();
@@ -112,6 +117,10 @@ private:
 
    bool rebootRequested_ = false;
    bool otaRequested_ = false;
+   // "/ota force": the same request with the version comparison bypassed (it installs the published
+   // release even when that is equal to or older than the running one).
+   bool otaForceRequested_ = false;
+   bool helpRequested_ = false;
    bool statusRequested_ = false;
 
    int lastErrorCode_ = 0;

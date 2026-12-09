@@ -1,14 +1,17 @@
 #pragma once
 
-// Pure Telegram "/s" (status) reply builder (no Arduino, no network, no allocation), covered by the
-// host tests in test/host together with the rest of the pure logic.
+// Pure Telegram text builders: the "/s" (status) reply and the "/help | /h" command list (no
+// Arduino, no network, no allocation), covered by the host tests in test/host together with the rest
+// of the pure logic.
 //
-// The reply is a leading blank line, "Firmware: <FIRMWARE_VERSION>", "Uptime: <d/h/m/s>" and
-// "Energia: <four indicators>". The four states come from the SAME PowerState used by the monitoring
-// (InputGroup::state()) and by the visual LED line; the version is passed in by the caller (from
-// FIRMWARE_VERSION) so this header stays free of the Arduino API and cannot create a second source
-// of the version. The uptime is derived from millis() (monotonic, resets at boot) with plain
-// unsigned arithmetic, so there is no absolute-time (NTP) dependency.
+// The status reply carries, on demand, the diagnostics that the Telegram boot notice used to send on
+// every reboot: identification (device id + NVS boot counter), boot reason, the previous run
+// (uptime/heap/RSSI), the current uptime, network, heap, clock and the four energy indicators. The
+// four states come from the SAME PowerState used by the monitoring (InputGroup::state()) and by the
+// visual LED line, and the version is passed in by the caller (from FIRMWARE_VERSION) so this header
+// stays free of the Arduino API and cannot create a second source of the version. The uptime is
+// derived from millis() (monotonic, resets at boot) with plain unsigned arithmetic, so there is no
+// absolute-time (NTP) dependency.
 
 #include <stddef.h>
 #include <stdint.h>
@@ -54,18 +57,77 @@ inline void energyIndicators(const PowerState &s, char *out, size_t outSize) {
             s.alimentacaoGerador ? STATUS_GLYPH_GERADOR : STATUS_GLYPH_OFF);
 }
 
-// Builds the whole "/s" reply into `out` (a leading blank line, then the version, the uptime and the
-// four energy indicators). `version` is FIRMWARE_VERSION and `uptimeMs` is millis().
-inline void buildStatusMessage(const PowerState &s, const char *version, uint32_t uptimeMs, char *out, size_t outSize) {
+// Everything the "/s" reply shows besides the four energy indicators. The caller fills it with the
+// values it already has at hand (the same ones the boot notice used): keeping them as plain values
+// and pre-formatted strings leaves this header free of the Arduino API, so the layout stays covered
+// by the host tests.
+struct StatusInfo {
+   const char *deviceId = "";      // DEVICE_ID
+   const char *version = "";       // FIRMWARE_VERSION (passed in)
+   unsigned long bootCount = 0;    // NVS boot counter (boot #N)
+   const char *bootReason = "";    // rebootReasonDescription(bootReasonCode)
+   const char *previousRun = "";   // "1h 25m, heap 189k (min 114k), RSSI -79" or "primeira execucao registrada"
+   uint32_t uptimeMs = 0;          // millis() of THIS session
+   bool wifiUp = false;
+   const char *ip = "";            // wifi.localIp() when wifiUp
+   int rssi = 0;                   // dBm when wifiUp
+   uint32_t freeHeap = 0;          // ESP.getFreeHeap()
+   uint32_t minFreeHeap = 0;       // ESP.getMinFreeHeap()
+   const char *clockText = "";     // "09/12/2026 13:30" or "sem NTP (sincroniza depois)"
+};
+
+// Builds the whole "/s" reply into `out`: identification (device, boot counter), the boot
+// diagnostics that used to travel in the Telegram boot notice (reason, previous run, network, heap,
+// clock) and the four energy indicators both as glyphs and as the numeric flags the ThingsBoard
+// payload uses. Everything here is a READ-ONLY report: nothing is persisted.
+//
+// The production boot notice was cut down to three lines (device, reason, version); the rest of that
+// information lives HERE, on demand, instead of on every reboot.
+inline void buildStatusMessage(const PowerState &s, const StatusInfo &info, char *out, size_t outSize) {
    char uptime[32];
-   formatUptime(uptimeMs, uptime, sizeof(uptime));
+   formatUptime(info.uptimeMs, uptime, sizeof(uptime));
 
    char energy[24];
    energyIndicators(s, energy, sizeof(energy));
 
+   char network[48];
+
+   if (info.wifiUp) {
+      snprintf(network, sizeof(network), "%s (%d dBm)", info.ip, info.rssi);
+   } else {
+      snprintf(network, sizeof(network), "sem conexao");
+   }
+
    snprintf(out, outSize,
-            "\nFirmware: %s\n\n"
-            "Uptime: %s\n\n"
-            "Energia: %s",
-            version, uptime, energy);
+            "MoniDG %s | boot #%lu\n"
+            "Firmware: %s\n"
+            "Motivo: %s\n"
+            "Rodou antes: %s\n"
+            "Uptime: %s\n"
+            "Rede: %s\n"
+            "Heap: %uk livre, min %uk\n"
+            "Hora: %s\n"
+            "Energia: %s\n"
+            "Estado: rede=%d alim=%d offgrid=%d gerador=%d",
+            info.deviceId, info.bootCount, info.version, info.bootReason, info.previousRun, uptime, network,
+            static_cast<unsigned>(info.freeHeap / 1024U), static_cast<unsigned>(info.minFreeHeap / 1024U), info.clockText, energy,
+            s.redeDisponivel ? 1 : 0, s.alimentacaoRede ? 1 : 0, s.alimentacaoOffgrid ? 1 : 0, s.alimentacaoGerador ? 1 : 0);
+}
+
+// Builds the "/help | /h" reply, in the same mould as the MoniRes_ESP32 one: bold title, one block
+// per group of commands and an underlined subtitle per group. The list is the SINGLE public source of
+// the command set, so a command added to include/tg_commands.h has to be listed here too (the host
+// test asserts that both sides accept exactly the same texts).
+inline void buildHelpMessage(char *out, size_t outSize) {
+   snprintf(out, outSize,
+            "<b>Comandos disponíveis</b>\n"
+            "\n"
+            "<u>Operacionais:</u>\n"
+            "/help | /h - lista os comandos\n"
+            "/s - mostra a situação atual\n"
+            "\n"
+            "<u>Administrativos:</u>\n"
+            "/reboot - reinicia o dispositivo\n"
+            "/ota - instala a versão publicada, se houver uma mais nova\n"
+            "/ota force - reinstala a versão publicada (mesmo igual ou anterior)");
 }

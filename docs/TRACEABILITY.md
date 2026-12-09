@@ -943,14 +943,28 @@ Achados (detalhe e severidade em `docs/ETAPA13_CHECKLIST.md`, secao 7):
   `TelegramNotifier::scheduleRetry()` e `telegramRetrySchedule()` passaram a receber essa medida e os logs
   mostram `conexao=Nms`. O caso do F6 (DNS morto, ~14 s dentro do `hostByName()`) continua saltando ao
   teto. Coberto por `testTelegramPollBackoff()` e `testTelegramRetryBackoff()` (+7 verificacoes).
+- **Comandos: `/ota force` e `/help`** (1.7.7): o parser puro `include/tg_commands.h` passou a separar o
+  TOKEN do comando dos argumentos, como o `parseTgCommand()` do `MoniRes_ESP32`: `/ota` aceita **apenas**
+  `force` (qualquer outro argumento invalida o comando) e o par `/help | /h` foi adicionado. O flag segue
+  por `Ota::checkVersion(remote, url, force)` ate' a funcao pura `ota_version::shouldInstall()`, entao a
+  reinstalacao de uma versao igual/anterior nao muda nada no layout persistido (o pedido gravado continua
+  sendo o mesmo: URL do asset + marcador de boot). A lista do `/help` (`buildHelpMessage()`, em
+  `include/status_msg.h`) e' conferida pelo harness contra o parser, para as duas nunca divergirem.
+- **Aviso de boot por ambiente e `/s` ampliado** (1.7.7): em PRODUCAO (`TEST_MODE` false) o aviso do
+  Telegram ficou reduzido a tres linhas (`MoniDG reiniciado` / `Motivo:` / `Firmware:`) e o banner completo
+  ficou restrito ao modo de TESTE. Nada se perdeu: motivo do boot, execucao anterior ("Rodou antes", do
+  registro de boot em NVS), rede (IP/RSSI), heap, hora e os quatro estados passaram para o `/s`
+  (`StatusInfo` + `buildStatusMessage()`, ambos puros e cobertos pelo harness), junto com o contador de
+  boots. A nota `OTA: tentativa falhou` continua aparecendo nos dois modos: e' um evento operacional.
 - **Pendencias de integracao** (todas executaveis por `docs/ETAPA13_ROTEIRO_BANCADA.md`): publicar a
-  release `v1.7.6` com `dist/MoniDG.bin` (**1.068.320 B**), repetir a Fase 3 para confirmar F11 e F15 em
-  placa e a Fase 6 para conferir a duracao no chat e a ordem aviso -> espelho (F16). Executados em
+  release `v1.7.7` com `dist/MoniDG.bin` (**1.070.688 B**), repetir a Fase 3 para confirmar F11 e F15 em
+  placa e a Fase 6 para conferir a duracao no chat, a ordem aviso -> espelho (F16) e os comandos novos.
+  Executados em
   09/12/2026: release v1.7.3 publicada e
   instalada por `/ota`; internet fora do ar (08:24-08:39 e 10:32-10:40); Wi-Fi fora do ar (09:17-10:08, 4
   quedas); **queda de energia (10:57-11:01, boot #38)**; a regressao de `/s`, `/reboot`, `/ota` e das
   entradas com a carencia de 15 s (08:57-09:04); e a regressao de 13:26-13:30 com a 1.7.5, que provou a
-  duracao no chat (`após 1m 1s`) e expos F16/F17. Harness host: **793 verificacoes, 0 falhas**.
+  duracao no chat (`após 1m 1s`) e expos F16/F17. Harness host: **829 verificacoes, 0 falhas**.
 
 
 `src/time_source.cpp`, `src/telegram.cpp`) divergem de proposito e tem os deltas listados por etapa.

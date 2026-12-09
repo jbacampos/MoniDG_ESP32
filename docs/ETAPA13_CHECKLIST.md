@@ -345,3 +345,26 @@ e, na queda seguinte:
 `FALTOU LUZ!` -> `⚪ ⚪ 🟡 ⚪`, o Serial com `LEDs aguardando o aviso da queda` e, na Fase 3, o
 `TG POLL: falha lenta` com o campo `conexao`.
 
+## 11. Comandos (/ota force, /help) e aviso de boot por ambiente (1.7.7)
+
+Pedido: (a) `force` no `/ota` para instalar mesmo sem versão superior; (b) banner completo de boot só no
+modo de teste, com o de produção reduzido a três linhas; (c) as informações que saíram do banner vão para
+o `/s`; (d) `/help | /h` nos mesmos moldes do `MoniRes_ESP32`.
+
+| Item | Como ficou |
+|---|---|
+| Parser | `include/tg_commands.h` (puro) separa TOKEN e argumentos como o `parseTgCommand()` do MoniRes: `/ota` aceita **só** `force` (`TgCommand::OtaForce`), qualquer outro argumento invalida o comando; `/help` e `/h` entram como `TgCommand::Help`; `@bot` continua recusado (mesma regra da origem). O comando é classificado **uma vez** por mensagem (`cmdClass`) em vez de três |
+| `/ota force` | `Ota::checkVersion(remote, url, force)` passa o flag para `ota_version::shouldInstall(tag, instalada, force)` (já existente e testado): tag válida é aceita mesmo igual/anterior; rascunho, pré-lançamento e tag malformada seguem recusados. **Nada muda no layout persistido** - o flag só decide a checagem; depois do pedido gravado o download é o mesmo |
+| Respostas do `/ota force` | aceito: `Reinstalando a versão publicada: X (instalada: Y). Reiniciando para atualizar.`; tag inválida: `Forçado, mas a versão publicada (X) não é uma versão válida. Nada foi instalado.`; sem rede: a mensagem de sempre |
+| Aviso de boot | `buildBootMessage()` (main.cpp) escolhe pelo `TEST_MODE`: **produção** = `MoniDG reiniciado` / `Motivo: ...` / `Firmware: ...`; **teste** = o banner completo de bancada (dev + boot #, motivo, "Rodou", rede, heap, hora, 4 estados). A nota de falha de OTA aparece nos dois (evento operacional) |
+| `/s` ampliado | `StatusInfo` (novo, em `include/status_msg.h`) + `buildStatusMessage()`: `MoniDG DG-01 \| boot #43`, `Firmware`, `Motivo`, `Rodou antes`, `Uptime`, `Rede` (ou `sem conexao`), `Heap`, `Hora` (ou `sem NTP (sincroniza depois)`), `Energia` (4 glifos) e `Estado: rede=.. alim=.. offgrid=.. gerador=..`. Tudo vem da MESMA fonte do monitoramento e do registro de boot em NVS; nada é persistido |
+| `Rodou antes` | `formatPreviousRun()` (main.cpp) é a fonte única da linha, usada pelo aviso (modo teste) e pelo `/s`, então os dois nunca divergem |
+| `/help` | `buildHelpMessage()` em `include/status_msg.h` (puro), no molde do MoniRes: `<b>Comandos disponíveis</b>`, blocos `<u>Operacionais:</u>` / `<u>Administrativos:</u>` e ` - ` antes da descrição. Enviado em silêncio, como o `/s` |
+| Harness | `testTgCommandParsing()` 10 -> 23 verificações, `testStatusMessage()` 22 -> 30 e `testHelpMessage()` (novo, 15) - **829 verificações, 0 falhas**. O teste do `/help` confere que a lista publicada e o parser aceitam **exatamente** os mesmos comandos |
+| Build | `SUCCESS`, 0 warnings, Flash 1.064.109 B (67,7%), RAM 51.208 B (15,6%); `dist/MoniDG.bin` = **1.070.688 B** (MD5 `047f9dde...`) |
+
+**A confirmar em placa (1.7.7)**: `/help` no chat de teste; `/ota` (deve dizer que já está atualizado) e
+`/ota force` (deve reinstalar a mesma versão e reiniciar); `/s` com as linhas novas; e, com
+`TEST_MODE = false`, o aviso de boot de três linhas. Nenhuma migração de `state.bin` é necessária
+(layout inalterado em 1244 B).
+

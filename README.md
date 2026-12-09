@@ -229,9 +229,14 @@ aceite - a conversao dos registros **desta** sessao:
   ignorado. A autorizacao fica em um unico ponto (`Telegram::processUpdates`).
 - `getUpdates` e consultado no maximo a cada `TELEGRAM_GETUPDATES_INTERVAL_MS` (20 s) e o `update_id`
   processado e restaurado do `state.bin`, para um comando nao repetir depois de um reboot.
-- Comandos: **`/s`** (status silencioso: versao, uptime, 4 estados), **`/reboot`** (persiste o offset,
-  responde e reinicia), **`/ota`** (responde que o canal de atualizacao entra na Etapa 12 — nada e
-  alterado).
+- Comandos (lista unica em `include/tg_commands.h`, publicada pelo **`/help`**):
+  - **`/help` | `/h`** — lista os comandos (mensagem silenciosa, no molde do MoniRes_ESP32);
+  - **`/s`** — status silencioso: identificação, motivo do boot, execução anterior, uptime, rede, heap,
+    hora e os quatro estados;
+  - **`/reboot`** — persiste o offset, responde e reinicia;
+  - **`/ota`** — instala a release publicada **se** ela for posterior à instalada;
+  - **`/ota force`** — instala a release publicada **mesmo igual ou anterior** (reinstalar/voltar de versão).
+    Qualquer outro argumento invalida o comando (nada é instalado por engano).
 - Uma sequencia de notificacao em andamento nao bloqueia o poll: se uma fase nao avanca por
   `TELEGRAM_PHASE_STUCK_MS`, os comandos sao liberados.
 - Custo: cada `getUpdates` fecha a conexao TLS (como na origem), ~2,3 s por poll.
@@ -251,22 +256,37 @@ aceite - a conversao dos registros **desta** sessao:
 
 ### Aviso de boot (Etapa 11a)
 
-Uma mensagem por boot, enviada assim que o Telegram responde (~2 s depois de ligar). Exemplo do formato:
+Uma mensagem por boot, enviada assim que o Telegram responde (~2 s depois de ligar), **com conteúdo
+diferente por ambiente** (1.7.7):
+
+**Produção** (`TEST_MODE = false`) — o mínimo, três linhas:
 
 ```text
-MoniDG reiniciado (dev DG-01)
-Firmware: 1.6.1
-Motivo: Reinício (/reboot)
-Rede: 192.168.68.68 (-62 dBm)
-Heap: 235k livre, min 229k
-Hora: sem NTP (sincroniza depois)
-Estado: rede=0 alim=0 offgrid=0 gerador=0
+MoniDG reiniciado
+Motivo: Energização
+Firmware: 1.7.7
 ```
 
+**Teste** (`TEST_MODE = true`) — o banner completo de bancada:
+
+```text
+MoniDG reiniciado (dev DG-01, boot #43)
+Firmware: 1.7.7
+Motivo: Energização
+Rodou: 1h 25m, heap 189k (min 114k), RSSI -79
+Rede: 192.168.68.61 (-64 dBm)
+Heap: 229k livre, min 222k
+Hora: sem NTP (sincroniza depois)
+Estado: rede=1 alim=1 offgrid=0 gerador=0
+```
+
+- O que saiu do aviso de produção **não se perdeu**: está no **`/s`**, sob demanda (motivo, execução
+  anterior, rede, heap, hora e os quatro estados), em vez de em toda reinicialização.
 - Exatamente **um** aviso fica no chat: o anterior é apagado depois que o novo é confirmado.
-- `Hora` mostra `sem NTP` porque o envio acontece antes da primeira sincronização; numa próxima versão
-  pode-se adicionar o "Rodou Xh Ym" do MoniRes (exige um registro de boot persistido).
+- `Hora` mostra `sem NTP` porque o envio acontece antes da primeira sincronização.
 - Falha de envio entra em backoff (3 → 60 s); erro fatal (401/403/400/409) abandona o aviso neste boot.
+- A nota `OTA: tentativa falhou - imagem atual mantida` aparece nos **dois** modos: é um evento
+  operacional (o `/ota` foi pedido e a imagem não entrou).
 
 ## OTA (Etapa 12)
 
@@ -274,6 +294,11 @@ Estado: rede=0 alim=0 offgrid=0 gerador=0
   **posterior** (semver puro) e o asset existir, responde, persiste o pedido e reinicia → no boot seguinte o
   download vai para a partição **inativa** e `Update.end()` troca o slot. Sem versão nova, **nada** é gravado
   e o aparelho **não** reinicia.
+- **`/ota force`** (1.7.7): dispensa a comparação de versão e instala a release publicada **mesmo igual ou
+  anterior** à instalada (reinstalar uma gravação suspeita ou voltar a uma versão). A tag continua tendo de
+  ser válida e trazer o asset — rascunho, pré-lançamento e tag malformada seguem recusados; nesse caso a
+  resposta é explícita (`Forçado, mas a versão publicada (...) não é uma versão válida`). A decisão é da
+  função pura `ota_version::shouldInstall(tag, instalada, force)`, coberta pelo harness.
 - Asset esperado na release: **`MoniDG.bin`** (`OTA_ASSET_NAME`), com a tag no formato `X.Y.Z` ou `vX.Y.Z`.
 - Falha em qualquer ponto (rede, GitHub, download interrompido, imagem maior que a partição, `Update`
   recusando) **não** troca o slot: a imagem atual continua valendo e o pedido não é repetido
@@ -297,7 +322,8 @@ Estado: rede=0 alim=0 offgrid=0 gerador=0
    são ignorados pelo firmware.
 5. No aparelho: `/ota` → consulta `api.github.com`, compara semver, baixa o asset e instala no boot
    seguinte. A tag e o `FIRMWARE_VERSION` devem coincidir; se a versão instalada for igual ou maior, a
-   resposta é `MoniDG já está atualizado` e **nada** é gravado.
+   resposta é `MoniDG já está atualizado` e **nada** é gravado — use `/ota force` para reinstalar a
+   versão publicada mesmo nesse caso.
 
 > Atenção: o bug do cabeçalho `Accept` (corrigido na `1.7.2`) existia nas imagens até a `1.7.1`. Um
 > aparelho rodando uma dessas imagens consegue *consultar* versão, mas **não consegue baixar** o asset —
@@ -341,10 +367,10 @@ g++ -std=c++1z -Wall -Wextra -Iinclude test/host/test_logic.cpp -o test/host/tes
 .\test\host\test_logic.exe
 ```
 
-Resultado atual: **793 verificacoes, 0 falhas** (545 da linha de base + 11 do backoff do MQTT + 21 da fila
+Resultado atual: **829 verificacoes, 0 falhas** (545 da linha de base + 11 do backoff do MQTT + 21 da fila
 visual + 16 do poll do Telegram + 15 dos retries da notificacao + 27 da fila de avisos FALTA/RETORNO + 22
 da duracao da queda + 20 do texto longo + 7 do espelho visual de LEDs (snapshot retro-datado e espera pela
-queda), alem das 26 de
+queda) + 13 do parser de comandos (`/ota force`, `/help`) + 8 do `/s` + 15 do `/help`, alem das 26 de
 `testGetUpdatesParsing()` e das 8 migracoes de layout, que so compilam quando `ArduinoJson` esta no
 include path - agora ha `lib_deps` para isso). Comando:
 

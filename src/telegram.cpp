@@ -467,6 +467,9 @@ bool Telegram::begin(int32_t restoredUpdateOffset) {
    firstPoll_ = (updateOffset_ == 0);
    rebootRequested_ = false;
    otaRequested_ = false;
+   otaForceRequested_ = false;
+   helpRequested_ = false;
+   statusRequested_ = false;
    return true;
 }
 
@@ -1085,21 +1088,30 @@ void Telegram::processUpdates(const String &response) {
       // the previous string comparisons used, so /reboot and /ota behave exactly as before.
       // Diagnostic-only: final classification for a message that came from the active chat.
       const TgCommand cmdClass = classifyTgCommand(command.c_str());
-      const char *cmdName = (cmdClass == TgCommand::Reboot)     ? "REBOOT"
-                            : (cmdClass == TgCommand::Ota)      ? "OTA"
-                            : (cmdClass == TgCommand::Status)   ? "STATUS"
-                                                                : "NONE";
+      const char *cmdName = (cmdClass == TgCommand::Reboot)    ? "REBOOT"
+                            : (cmdClass == TgCommand::Ota)     ? "OTA"
+                            : (cmdClass == TgCommand::OtaForce) ? "OTA_FORCE"
+                            : (cmdClass == TgCommand::Status)  ? "STATUS"
+                            : (cmdClass == TgCommand::Help)    ? "HELP"
+                                                               : "NONE";
       Serial.printf("[%lu] TG UPD ITEM chat=MATCH class=%s\n", static_cast<unsigned long>(millis()), cmdName);
 
-      switch (classifyTgCommand(command.c_str())) {
+      switch (cmdClass) {
          case TgCommand::Reboot:
             rebootRequested_ = true;
             break;
          case TgCommand::Ota:
             otaRequested_ = true;
             break;
+         case TgCommand::OtaForce:
+            otaRequested_ = true;
+            otaForceRequested_ = true;
+            break;
          case TgCommand::Status:
             statusRequested_ = true;
+            break;
+         case TgCommand::Help:
+            helpRequested_ = true;
             break;
          case TgCommand::None:
          default:
@@ -1192,9 +1204,19 @@ bool Telegram::commandRebootRequested() {
    return result;
 }
 
-bool Telegram::commandOtaRequested() {
+bool Telegram::commandOtaRequested(bool &force) {
+   force = otaForceRequested_;
+
    const bool result = otaRequested_;
+
    otaRequested_ = false;
+   otaForceRequested_ = false;
+   return result;
+}
+
+bool Telegram::commandHelpRequested() {
+   const bool result = helpRequested_;
+   helpRequested_ = false;
    return result;
 }
 

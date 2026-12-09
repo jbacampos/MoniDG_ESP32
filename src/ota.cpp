@@ -79,7 +79,7 @@ bool Ota::begin() {
    return true;
 }
 
-Ota::VersionStatus Ota::checkVersion(String &remoteVersion, String &assetUrl) {
+Ota::VersionStatus Ota::checkVersion(String &remoteVersion, String &assetUrl, bool force) {
    remoteVersion = "";
    assetUrl = "";
 
@@ -146,14 +146,16 @@ Ota::VersionStatus Ota::checkVersion(String &remoteVersion, String &assetUrl) {
    const char *tag = doc["tag_name"] | "";
 
    remoteVersion = tag;
-   Serial.printf("OTA VER: publicada=%s instalada=%s draft=%d pre=%d\n", tag, FIRMWARE_VERSION, (doc["draft"] | false) ? 1 : 0,
-                 (doc["prerelease"] | false) ? 1 : 0);
+   Serial.printf("OTA VER: publicada=%s instalada=%s draft=%d pre=%d force=%d\n", tag, FIRMWARE_VERSION, (doc["draft"] | false) ? 1 : 0,
+                 (doc["prerelease"] | false) ? 1 : 0, force ? 1 : 0);
 
    if ((doc["draft"] | false) || (doc["prerelease"] | false)) {
       return VersionStatus::UpToDate; // nunca instala rascunho/pre-lancamento
    }
 
-   if (!ota_version::shouldInstall(tag, FIRMWARE_VERSION, false)) {
+   // /ota force: a comparacao de versao e' dispensada, mas a tag continua tendo de ser valida (o
+   // shouldInstall() puro recusa "lixo"/"1.7"/"v1.7.0-rc1" mesmo com force).
+   if (!ota_version::shouldInstall(tag, FIRMWARE_VERSION, force)) {
       return VersionStatus::UpToDate;
    }
 
