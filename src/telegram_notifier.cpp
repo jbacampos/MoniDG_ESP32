@@ -44,7 +44,10 @@ void writeEventQueue(const TgEventQueue &q, PersistedState &s) {
 
 constexpr char EMOJI_FALL[] = "\xF0\x9F\x95\xAF\xEF\xB8\x8F"; // candle
 constexpr char EMOJI_RETURN[] = "\xF0\x9F\x92\xA1";           // bulb
-constexpr char EMOJI_CLOCK[] = "\xF0\x9F\x95\x92";            // clock
+constexpr char EMOJI_CLOCK[] = "\xF0\x9F\x95\x92";            // clock (🕒)
+// Ampulheta (⏳ U+23F3): prefixa a linha da duracao, para essa linha seguir o mesmo padrao das
+// anteriores (emoji + espaco + conteudo) e o texto ficar alinhado.
+constexpr char EMOJI_HOURGLASS[] = "\xE2\x8F\xB3";
 
 // Diagnostic-only mirror of the persisted phase names (see main.cpp phaseName()).
 // Does not change any behaviour; used purely for Serial instrumentation.
@@ -586,14 +589,15 @@ String TelegramNotifier::buildMessage(bool returnOfEnergy) const {
    }
 
    // Duracao total da queda: so' no RETORNO e so' quando os dois instantes sao comparaveis (o RETORNO
-   // reconstruido no boot sem a FALTA desta sessao/estado persistido nao tem janela para medir).
-   char outage[48] = {0};
+   // reconstruido no boot sem a FALTA desta sessao/estado persistido nao tem janela para medir). A linha
+   // segue o padrao das anteriores (emoji + espaco + conteudo): "⏳ Duração: 3d 20h 36m 59s".
+   char outage[56] = {0};
 
    if (returnOfEnergy) {
       char duration[24];
 
       if (formatEventElapsed(state_->lastFallTs, state_->tgTimestamp, duration, sizeof(duration))) {
-         snprintf(outage, sizeof(outage), "\nDuração: %s", duration);
+         snprintf(outage, sizeof(outage), "\n%s Duração: %s", EMOJI_HOURGLASS, duration);
       }
    }
 

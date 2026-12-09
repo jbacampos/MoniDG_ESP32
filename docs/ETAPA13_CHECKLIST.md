@@ -270,7 +270,7 @@ sobrevive ao apagamento do sticker (texto simplificado).
 O incansável Sr. Huno comunica:
 💡 A LUZ VOLTOU! 💡
 🕒 09/12/2026 11:12
-Duração: 3d 20h 36m 59s
+⏳ Duração: 3d 20h 36m 59s
 ```
 
 e, depois de o sticker ser apagado e a mensagem simplificada:
@@ -282,6 +282,7 @@ e, depois de o sticker ser apagado e a mensagem simplificada:
 | Item | Como ficou |
 |---|---|
 | Janela medida | `PersistedState::lastFallTs` (novo, apendado) guarda o instante da **FALTA confirmada**; a duracao e' `formatEventElapsed(lastFallTs, tgTimestamp)` |
+| Padrao da linha | `⏳` (ampulheta, U+23F3) + espaco + `Duração: ...`, igual as linhas anteriores (💡 ... / 🕒 ...) |
 | Formato | `formatUptime()` de `include/status_msg.h` (arquivo copiado, nao alterado): "3d 20h 36m 59s", sem zeros a esquerda, omitindo unidades por magnitude |
 | Instantes nao comparaveis | A duracao e' **omitida** (nunca inventada): epoch x millis, `LostSession` (sessao anterior sem NTP) ou retorno antes da queda. O Serial registra `TG: TEXT_RET duracao da queda=desconhecida` |
 | Texto simplificado | Nao cabe nos 44 B de `StickerEvent::shortText` e **aumentar aquele array deslocaria todo o layout persistido**; o texto longo vive em `StickerLongTextStore` (novo, apendado no fim, 6 entradas de 72 B indexadas pelo `textId`) e o `shortText` fica como fallback truncado |
@@ -289,7 +290,7 @@ e, depois de o sticker ser apagado e a mensagem simplificada:
 | Migracao | `sizeof(PersistedState)`: **776 -> 1244 B**; `kLegacySizes` ganhou 776 (o `state.bin` da 1.7.4 continua sendo prefixo exato) |
 | Logica pura | `include/event_duration.h` (`eventElapsedMs`, `formatEventElapsed`) com teto de 49 dias (limite do `formatUptime`, uint32) |
 | Harness | `testEventDuration()` (22) + `testStickerLongText()` (20) + 24 das migracoes - **782 verificacoes, 0 falhas** |
-| Build | `SUCCESS`, 0 warnings, Flash 1.061.437 B (67,5%), RAM 51.208 B (15,6%); `dist/MoniDG.bin` = **1.068.016 B** (MD5 `6957bf3c...`) |
+| Build | `SUCCESS`, 0 warnings, Flash 1.061.445 B (67,5%), RAM 51.208 B (15,6%); `dist/MoniDG.bin` = **1.068.016 B** (MD5 `b858ff00...`) |
 
 Nuance registrada no codigo: um **RETORNO reconstruido no boot** (a luz voltou com o aparelho desligado)
 usa o mesmo `lastFallTs`, entao a duracao termina no instante do boot - que e' exatamente o instante que a
