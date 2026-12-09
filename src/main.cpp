@@ -268,16 +268,23 @@ void printBootBanner() {
    Serial.println("==================================================================");
 }
 
-void saveState() {
+// Persiste o estado. Devolve false quando nao ha filesystem montado ou quando a gravacao (que ja' inclui
+// a verificacao de leitura de volta, ver state_store.cpp) falhou. Quem derruba o aparelho por causa de um
+// comando (/reboot, /ota) precisa deste retorno ANTES do restart: reiniciar sem o estado gravado repete
+// o comando no boot seguinte ou instala nada depois de prometer a atualizacao.
+bool saveState() {
    if (!fsMounted) {
-      return;
+      return false;
    }
 
    if (!stateStore.save(persisted)) {
       // Diagnostic-only: a failed save silently loses ids/state and is exactly the failure that
       // breaks cross-reboot retention, so it is never hidden.
       Serial.printf("[%lu] AVISO: falha ao gravar state.bin\n", static_cast<unsigned long>(millis()));
+      return false;
    }
+
+   return true;
 }
 
 // Bytes actually stored in pending.bin (4 B header + 16 B per record).
@@ -486,9 +493,25 @@ void onTimeSynced(const char *source) {
       changed = true;
    }
 
+   // Janela de carencia aberta (achado F18): o instante da queda tem de ser resolvido AQUI. A FALTA so'
+   // e' confirmada quando a carencia vence, e nesse momento ela entra em pending.bin com o carimbo de
+   // redeFailStarted. Se ele ainda fosse SessionMillis, publishPendingTb() pararia nesse registro - a
+   // fila e' FIFO - e NENHUM evento posterior chegaria ao ThingsBoard ate' um reboot, porque
+   // onTimeSynced() roda uma unica vez por sessao. O aviso de FALTA tambem sairia como "horario
+   // desconhecido" e a duracao do RETORNO ficaria impossivel de calcular.
+   if (persisted.redeFailGraceActive && timeSource.resolve(persisted.redeFailStarted)) {
+      changed = true;
+   }
+
    // Instante da ultima FALTA: sem resolver, a duracao do proximo RETORNO ficaria "desconhecida" mesmo
    // com o relogio ja sincronizado nesta sessao.
-   if (timeSource.resolve(persisted.lastFallTs)) {
+   //
+   // `value == 0` e' a sentinela de "nunca houve FALTA" (e' assim que o campo nasce num state.bin vazio
+   // ou depois de um reset de historico). Sem esta guarda o campo VAZIO era resolvido contra a
+   // referencia desta sessao e virava um Epoch no instante do boot - um instante que nunca existiu,
+   // capaz de produzir uma "duracao da queda" ficticia num RETORNO sem queda previa. E' o mesmo
+   // criterio que include/session_lifecycle.h ja' aplica ao rebaixar o carimbo.
+   if (persisted.lastFallTs.value != 0 && timeSource.resolve(persisted.lastFallTs)) {
       changed = true;
    }
 
@@ -564,6 +587,13 @@ void serviceRedeFailGrace() {
    }
 
    persisted.redeFailGraceActive = false;
+
+   // Defensivo: onTimeSynced() roda UMA vez por sessao. Se naquele instante a referencia de relogio
+   // ainda nao existia (rede subiu depois do sync, ou o carimbo veio de uma sessao anterior e foi
+   // rebaixado), a FALTA entraria em pending.bin como SessionMillis e publishPendingTb() pararia nela:
+   // a fila e' FIFO, entao nenhum evento posterior chegaria ao ThingsBoard ate' um reboot. Resolver aqui
+   // e' barato quando o carimbo ja' e' Epoch e nao inventa instante nenhum quando falha.
+   timeSource.resolve(persisted.redeFailStarted);
 
    Serial.printf("[%lu] REDE: FALTA confirmada (graca vencida) ts kind=%s value=%u\n", static_cast<unsigned long>(millis()),
                  tsKindText(persisted.redeFailStarted.kind), static_cast<unsigned>(persisted.redeFailStarted.value));
@@ -887,6 +917,18 @@ void resetCrossEnvironmentStore() {
    persisted.lastFallTs = Timestamp{};
    persisted.longTexts.clear();
 
+   // A janela de carencia e o espelho da linha visual TAMBEM sao do ambiente abandonado. Sem isso, uma
+   // queda detectada no destino anterior seria confirmada AQUI, com o instante e o snapshot de la (o
+   // ThingsBoard e o chat do ambiente novo receberiam um evento que nunca mediram). E o espelho, com
+   // visualStateKnown verdadeiro, suprimiria por "duplicata" a PRIMEIRA linha do chat novo - que nunca
+   // recebeu linha nenhuma.
+   persisted.redeFailGraceActive = false;
+   persisted.redeFailStarted = Timestamp{};
+   redeFailGraceMillis = millis();
+   redeFailState = {};
+   visualStateKnown = false;
+   lastVisualState = PowerState{};
+
    saveState();
 
    Serial.printf("[%lu] ENV: ambiente mudou; %lu registro(s) TB pendentes e os ids Telegram do ambiente anterior foram "
@@ -1005,8 +1047,31 @@ void handleTelegramCommands(uint32_t now) {
             telegram.sendText(String("MoniDG já está atualizado.\nVersão: ") + FIRMWARE_VERSION);
          }
       } else {
-         Serial.printf("OTA: %s %s (instalada %s); pedido persistido\n", otaForce ? "reinstalando" : "nova versao", remoteVersion.c_str(),
+         Serial.printf("OTA: %s %s (instalada %s); pedido a persistir\n", otaForce ? "reinstalando" : "nova versao", remoteVersion.c_str(),
                        FIRMWARE_VERSION);
+
+         // A ORDEM importa: gravar e conferir o pedido ANTES de avisar e reiniciar. Antes o aparelho
+         // respondia "Reiniciando para atualizar" e reiniciava mesmo quando state.bin nao podia ser
+         // gravado: nada era instalado, a promessa ficava sem cumprimento e o operador nao tinha como
+         // saber. O offset e' gravado no MESMO commit (sem ele o /ota voltaria depois do reboot).
+         const int32_t previousOffset = persisted.tgUpdateOffset;
+
+         persisted.tgUpdateOffset = telegram.updateOffset();
+         persisted.otaRequested = true;
+         snprintf(persisted.otaAssetUrl, sizeof(persisted.otaAssetUrl), "%s", assetUrl.c_str());
+         persisted.pendingBootReason = BOOT_REASON_OTA;
+
+         if (!saveState()) {
+            // Rollback: sem o pedido gravado nada pode ficar marcado para o proximo boot.
+            persisted.tgUpdateOffset = previousOffset;
+            persisted.otaRequested = false;
+            persisted.otaAssetUrl[0] = '\0';
+            persisted.pendingBootReason = BOOT_REASON_NONE;
+
+            Serial.println("OTA: pedido NAO persistido (state.bin); reinicio cancelado.");
+            telegram.sendText("Não foi possível gravar o pedido de atualização no armazenamento. Nada foi instalado.");
+            return;
+         }
 
          if (otaForce) {
             telegram.sendText(String("Reinstalando a versão publicada: ") + remoteVersion + " (instalada: " + FIRMWARE_VERSION +
@@ -1015,14 +1080,6 @@ void handleTelegramCommands(uint32_t now) {
             telegram.sendText(String("Nova versão disponível: ") + remoteVersion + " (instalada: " + FIRMWARE_VERSION +
                               "). Reiniciando para atualizar.");
          }
-
-         // Persist the offset BEFORE the reboot so the same /ota is not delivered again, then the
-         // request. The install itself runs on the next boot (clean heap).
-         persisted.tgUpdateOffset = telegram.updateOffset();
-         persisted.otaRequested = true;
-         snprintf(persisted.otaAssetUrl, sizeof(persisted.otaAssetUrl), "%s", assetUrl.c_str());
-         persisted.pendingBootReason = BOOT_REASON_OTA;
-         saveState();
 
          delay(200);
          ESP.restart();
@@ -1033,9 +1090,19 @@ void handleTelegramCommands(uint32_t now) {
       Serial.println("Comando /reboot recebido.");
 
       // Persist the Telegram offset BEFORE the reboot, otherwise the same update is delivered again on
-      // the next boot and the command loops forever.
+      // the next boot and the command loops forever. Sem conferir a gravacao, reiniciar criaria
+      // exatamente esse laco (o comando voltaria em todo boot): melhor recusar e continuar vivo.
+      const int32_t previousOffset = persisted.tgUpdateOffset;
+
       persisted.tgUpdateOffset = telegram.updateOffset();
-      saveState();
+
+      if (!saveState()) {
+         persisted.tgUpdateOffset = previousOffset;
+
+         Serial.println("TG: /reboot recusado (state.bin nao gravado); nada foi reiniciado.");
+         telegram.sendText("Não foi possível gravar o estado. O reinício foi cancelado; tente novamente.");
+         return;
+      }
 
       telegram.sendText("Comando /reboot recebido. Reiniciando.");
       delay(100);
@@ -1272,8 +1339,6 @@ void serviceBootNotice() {
       return;
    }
 
-   const bool fromUpdate = (persisted.pendingBootReason == BOOT_REASON_OTA);
-
    int32_t messageId = 0;
 
    if (telegram.sendText(buildBootMessage(), messageId) && messageId > 0) {
@@ -1286,11 +1351,9 @@ void serviceBootNotice() {
       persisted.lastBootMessageId = messageId;
       persisted.bootDeletePendingId = (previousId > 0 && previousId != messageId) ? previousId : 0;
 
-      // Consume the OTA marker only after the message was actually delivered, in the same save.
-      if (fromUpdate) {
-         persisted.pendingBootReason = BOOT_REASON_NONE;
-      }
-
+      // O marcador de OTA nao e' consumido aqui: setup() ja' o zerou depois de bootReasonCode (RAM)
+      // captura-lo, e e' esse valor de RAM que o texto acima publica. Assim o aviso continua dizendo
+      // "Atualizacao OTA (/ota)" neste boot sem deixar o marcador para o proximo.
       saveState();
 
       bootTextSent = true;
@@ -1637,7 +1700,17 @@ void serviceStickerMaint() {
    } else {
       StickerEvent *job = persisted.editQueue.front();
 
-      if (job != nullptr && stickerAttemptEdit(*job, nowEpoch)) {
+      // Mesma politica dos slots (achado F19): uma falha transitoria agenda a proxima tentativa em
+      // job->nextAttemptEpoch (STICKER_RETRY_S ou o retry_after do Telegram). Sem passar pela decisao
+      // pura aqui, a cabeca da fila era tentada em TODO passo do loop: cada tentativa e' um HTTPS
+      // bloqueante que cega a aquisicao dos GPIOs e, quando falha, um saveState() que reescreve
+      // state.bin - dezenas de vezes por segundo num link ruim.
+      const StickerAction jobAction =
+         (job != nullptr)
+            ? stickerDecide(static_cast<StickerMaintState>(job->state), job->sentEpoch, job->nextAttemptEpoch, nowEpoch)
+            : StickerAction::None;
+
+      if (jobAction == StickerAction::Edit && stickerAttemptEdit(*job, nowEpoch)) {
          if (job->state == static_cast<uint8_t>(StickerMaintState::Done)) {
             persisted.editQueue.pop();
          }
@@ -1745,9 +1818,17 @@ void setup() {
    }
 
    if (fsMounted) {
-      if (!tbQueue.begin()) {
-         Serial.println("AVISO: pending.bin nao pode ser recuperado; historico indisponivel.");
-      } else if (tbQueue.invalidateSessionTimestamps()) {
+      const bool queueRepaired = tbQueue.begin();
+
+      if (!queueRepaired) {
+         // Falha de I/O, particao sem espaco para a reescrita ou formato desconhecido. O arquivo
+         // continua legivel por count()/readAt(); o que NAO pode ser pulado e' o rebaixamento de sessao
+         // abaixo - deixar um SessionMillis de uma sessao anterior vivo faria a conversao pos-NTP
+         // resolve-lo contra a referencia desta e inventar uma epoca que nunca existiu.
+         Serial.println("AVISO: pending.bin nao pode ser reparado nesta passada; historico mantido como esta.");
+      }
+
+      if (tbQueue.invalidateSessionTimestamps()) {
          // Records written before this boot carry millis() of a session that no longer exists.
          Serial.println("HISTORICO: timestamps de sessao anterior marcados como LostSession.");
       }
@@ -1779,6 +1860,17 @@ void setup() {
    // A pending /ota runs HERE: after wifi.begin() and before telegram.begin()/telemetry.begin(), so the
    // OTA client is the first TLS client of the boot (cleanest heap). Failure never blocks the boot.
    runPendingOtaIfRequested();
+
+   // O marcador de OTA pertence a ESTE boot: bootReasonCode (RAM, capturado acima) ja' o registrou e e'
+   // ele que o snapshot obrigatorio e o aviso publicam. Manter o marcador persistido fazia o boot
+   // SEGUINTE ser classificado como OTA sempre que o aviso deste boot nao fosse entregue (credencial
+   // pendente, sem rede, queda de energia antes do envio) - um reboot comum aparecia como "Atualizacao
+   // OTA (/ota)" no chat e no ThingsBoard. Consumir aqui e' seguro: no caminho de sucesso
+   // runPendingOtaIfRequested() ja' reiniciou, portanto este trecho so' roda quando nada foi instalado.
+   if (persisted.pendingBootReason != BOOT_REASON_NONE) {
+      persisted.pendingBootReason = BOOT_REASON_NONE;
+      saveState();
+   }
 
    telemetry.begin();
 

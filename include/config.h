@@ -105,9 +105,14 @@ constexpr char STATE_TMP[] = "/state.tmp";
 constexpr char PENDING_FILE[] = "/pending.bin";
 constexpr char PENDING_TMP[] = "/pending.tmp";
 
-// Approximate budget for the ThingsBoard append-only log (~512 KB). Exceeding it
-// refuses the append (gap counter) instead of dropping history silently.
-constexpr uint32_t TB_LOG_BUDGET_BYTES = 512UL * 1024UL;
+// Orcamento do log append-only do ThingsBoard (384 KiB, ~24,5 mil registros de 16 B).
+//
+// Nao e' 512 KiB como antes porque a REESCRITA de pending.bin (migracao do formato de 12 B, saneamento
+// do subsecond e conversao SessionMillis -> Epoch) grava um temporario AO LADO do original antes de
+// promove-lo: a particao de 896 KiB precisa comportar as DUAS copias. Com 512 KiB, um arquivo acima de
+// ~430 KiB nao cabia junto do temporario. Exceder o orcamento continua recusando o append com contador
+// de gap (nunca descarte silencioso).
+constexpr uint32_t TB_LOG_BUDGET_BYTES = 384UL * 1024UL;
 
 // 1-byte file holding the environment tag (see env_tag.h / credentials.h) of the records currently
 // on flash. Rewritten at every boot; a mismatch with the active environment fences the stored
@@ -175,6 +180,17 @@ constexpr uint32_t TELEGRAM_POLL_MS = 2000;
 #include "tg_poll_backoff.h"
 
 constexpr uint32_t TELEGRAM_CONNECT_TIMEOUT_MS = 1500;
+
+// Teto do handshake TLS, em SEGUNDOS.
+//
+// WiFiClientSecure::setHandshakeTimeout() recebe SEGUNDOS e multiplica por 1000 internamente
+// (`handshake_timeout = valor * 1000`, em WiFiClientSecure.cpp), enquanto setTimeout() tambem conta em
+// segundos. Passar milissegundos aqui (10000, OTA_HTTP_TIMEOUT_MS) configurava 2 h 46 min / 4 h 10 min
+// de espera em vez de ~10 s: um handshake pendurado (TCP conectado com perda silenciosa de pacotes)
+// congelava o loop por minutos, sem o Task WDT intervir (o core usa vTaskDelay no laco do handshake).
+// Medido nesta placa: 2,0 a 3,0 s por handshake. 10 s cobre a cauda com folga e continua limitando o
+// caso patologico. Usado por Telemetry (MQTT) e Telegram; o OTA deriva o seu de OTA_HTTP_TIMEOUT_MS.
+constexpr unsigned long TLS_HANDSHAKE_TIMEOUT_S = 10;
 
 // Deadline para ler uma resposta HTTP inteira. Em campo, respostas do Telegram chegaram ate ~6 s
 // depois do pedido. Mantido em 6000 ms de proposito: nao voltar para 1500 ms.

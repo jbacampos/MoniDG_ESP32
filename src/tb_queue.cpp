@@ -4,6 +4,7 @@
 
 #include "config.h"
 #include "fs_scratch.h"
+#include "tb_copy_budget.h"
 #include "time_source.h"
 
 namespace {
@@ -161,6 +162,20 @@ bool TbQueue::migrateLegacyFormat() {
       return false;
    }
 
+   // O temporario e' gravado AO LADO do original: sem espaco para as DUAS copias a escrita falharia no
+   // meio do caminho e a promocao substituiria o historico por um arquivo truncado. O tamanho da copia e'
+   // o do arquivo convertido (12 B -> 16 B por registro), nao o do original.
+   const size_t sourceBytes = static_cast<size_t>(src.size());
+   const size_t legacyRecords = sourceBytes / sizeof(LegacyRecord);
+   const size_t copyBytes = PENDING_HEADER_BYTES + legacyRecords * sizeof(PendingRecord);
+
+   if (!tb_copy_budget::fits(LittleFS.totalBytes(), LittleFS.usedBytes(), copyBytes)) {
+      src.close();
+      Serial.printf("AVISO: migracao de pending.bin adiada (sem espaco para a copia de %u B); original preservado.\n",
+                    static_cast<unsigned>(copyBytes));
+      return false;
+   }
+
    File dst = LittleFS.open(PENDING_TMP, "w");
 
    if (!dst) {
@@ -168,22 +183,42 @@ bool TbQueue::migrateLegacyFormat() {
       return false;
    }
 
-   dst.write(reinterpret_cast<const uint8_t *>(&PENDING_MAGIC), sizeof(PENDING_MAGIC));
+   const size_t headerWritten = dst.write(reinterpret_cast<const uint8_t *>(&PENDING_MAGIC), sizeof(PENDING_MAGIC));
+   size_t written = headerWritten;
+   bool shortWrite = (headerWritten != sizeof(PENDING_MAGIC));
 
    LegacyRecord legacy;
    PendingRecord record;
 
-   while (src.read(reinterpret_cast<uint8_t *>(&legacy), sizeof(LegacyRecord)) == sizeof(LegacyRecord)) {
+   while (!shortWrite && src.read(reinterpret_cast<uint8_t *>(&legacy), sizeof(LegacyRecord)) == sizeof(LegacyRecord)) {
       record.timestamp = legacy.timestamp;
       record.timestamp.subsecond = 0; // those bytes were padding in the legacy layout
       record.power = legacy.power;
       record.rebootReason = REBOOT_REASON_NONE; // transitions carry no reboot reason
-      dst.write(reinterpret_cast<const uint8_t *>(&record), sizeof(PendingRecord));
+
+      const size_t put = dst.write(reinterpret_cast<const uint8_t *>(&record), sizeof(PendingRecord));
+
+      if (put != sizeof(PendingRecord)) {
+         shortWrite = true;
+         break;
+      }
+
+      written += put;
    }
 
    dst.flush();
+   const size_t tmpBytes = static_cast<size_t>(dst.size());
    dst.close();
    src.close();
+
+   // A copia so' e' promovida quando TODO byte chegou ao temporario. Uma escrita curta (particao cheia,
+   // I/O) mantem o pending.bin original intacto e a migracao e' tentada de novo no proximo boot.
+   if (shortWrite || tmpBytes != written) {
+      LittleFS.remove(PENDING_TMP);
+      Serial.printf("AVISO: pending.bin nao migrado (escrita curta: %u de %u B); original preservado.\n", static_cast<unsigned>(tmpBytes),
+                    static_cast<unsigned>(written));
+      return false;
+   }
 
    Serial.println("pending.bin: formato antigo (12B) migrado para 16B; historico preservado.");
 
@@ -301,12 +336,23 @@ bool TbQueue::transformRecords(Transform mode, const TimeSource *time, uint32_t 
       return false;
    }
 
+   const size_t sourceBytes = static_cast<size_t>(src.size());
+
    const PendingFormat format = readFormat(src);
 
    if (format == PendingFormat::Unknown) {
       // Not a known format: begin() upgrades a legacy file, so there is nothing safe to
       // transform here (reading it as 16-byte records would produce garbage).
       src.close();
+      return false;
+   }
+
+   // O temporario e' gravado AO LADO do original: sem espaco para as duas copias a escrita falharia no
+   // meio e a promocao substituiria o historico por um arquivo truncado.
+   if (!tb_copy_budget::fits(LittleFS.totalBytes(), LittleFS.usedBytes(), sourceBytes)) {
+      src.close();
+      Serial.printf("AVISO: pending.bin nao reescrito (sem espaco para a copia de %u B); original preservado.\n",
+                    static_cast<unsigned>(sourceBytes));
       return false;
    }
 
@@ -317,7 +363,9 @@ bool TbQueue::transformRecords(Transform mode, const TimeSource *time, uint32_t 
       return false;
    }
 
-   dst.write(reinterpret_cast<const uint8_t *>(&PENDING_MAGIC), sizeof(PENDING_MAGIC));
+   const size_t headerWritten = dst.write(reinterpret_cast<const uint8_t *>(&PENDING_MAGIC), sizeof(PENDING_MAGIC));
+   size_t written = headerWritten;
+   bool shortWrite = (headerWritten != sizeof(PENDING_MAGIC));
 
    // A RDG1 file always needs a rewrite (garbage subsecond bytes and the old header), even when
    // no record ends up changing.
@@ -325,7 +373,7 @@ bool TbQueue::transformRecords(Transform mode, const TimeSource *time, uint32_t 
    uint32_t index = 0;
    PendingRecord record;
 
-   while (src.read(reinterpret_cast<uint8_t *>(&record), sizeof(PendingRecord)) == sizeof(PendingRecord)) {
+   while (!shortWrite && src.read(reinterpret_cast<uint8_t *>(&record), sizeof(PendingRecord)) == sizeof(PendingRecord)) {
       const uint32_t position = index++;
 
       if (record.timestamp.subsecond > 999) {
@@ -344,12 +392,29 @@ bool TbQueue::transformRecords(Transform mode, const TimeSource *time, uint32_t 
          }
       }
 
-      dst.write(reinterpret_cast<const uint8_t *>(&record), sizeof(PendingRecord));
+      const size_t put = dst.write(reinterpret_cast<const uint8_t *>(&record), sizeof(PendingRecord));
+
+      if (put != sizeof(PendingRecord)) {
+         shortWrite = true;
+         break;
+      }
+
+      written += put;
    }
 
    dst.flush();
+   const size_t tmpBytes = static_cast<size_t>(dst.size());
    dst.close();
    src.close();
+
+   // Nenhuma copia curta pode ser promovida: o pending.bin original continua valendo e a transformacao e'
+   // tentada de novo depois (o proximo boot, no saneamento, ou a proxima sincronizacao de relogio).
+   if (shortWrite || tmpBytes != written) {
+      LittleFS.remove(PENDING_TMP);
+      Serial.printf("AVISO: pending.bin nao reescrito (escrita curta: %u de %u B); original preservado.\n", static_cast<unsigned>(tmpBytes),
+                    static_cast<unsigned>(written));
+      return false;
+   }
 
    if (!changed) {
       LittleFS.remove(PENDING_TMP);

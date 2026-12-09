@@ -26,10 +26,11 @@ bool Telemetry::begin() {
    // milliseconds. The reference waited 1500 ms for the TCP/TLS connect, so 2 s here.
    tlsClient.setTimeout(2);
 
-   // Bound for the TLS handshake. Measured on this board: 3.0 s and 7.8 s for the two first connects.
-   // Without a bound a HANGING handshake could block the loop for the platform default (~30 s), which
-   // is the one case where the synchronous connect would really endanger the 100 ms acquisition.
-   tlsClient.setHandshakeTimeout(10000);
+   // Bound for the TLS handshake, in SECONDS: the core multiplies the argument by 1000
+   // (WiFiClientSecure.cpp). The previous 10000 therefore meant 10.000 s (~2 h 46 min), not 10 s, so a
+   // hanging handshake could block the loop for hours instead of the intended bound. Measured on this
+   // board: 3.0 s and 7.8 s for the two first connects, which TLS_HANDSHAKE_TIMEOUT_S covers.
+   tlsClient.setHandshakeTimeout(TLS_HANDSHAKE_TIMEOUT_S);
 
    mqtt.setServer(TB_HOST, TB_PORT);
    mqtt.setBufferSize(384);

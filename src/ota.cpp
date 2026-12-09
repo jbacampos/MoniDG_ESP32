@@ -94,8 +94,8 @@ Ota::VersionStatus Ota::checkVersion(String &remoteVersion, String &assetUrl, bo
 
    WiFiClientSecure client;
    client.setCACert(GITHUB_OTA_CA);
-   client.setHandshakeTimeout(OTA_HTTP_TIMEOUT_MS);
-   client.setTimeout(OTA_HTTP_TIMEOUT_MS / 1000UL); // ESP32: segundos
+   client.setHandshakeTimeout(OTA_HTTP_TIMEOUT_MS / 1000UL); // ESP32: segundos (o core multiplica por 1000)
+   client.setTimeout(OTA_HTTP_TIMEOUT_MS / 1000UL);         // ESP32: segundos
 
    HTTPClient http;
    http.setTimeout(OTA_HTTP_TIMEOUT_MS);
@@ -218,7 +218,7 @@ bool Ota::run(const char *url) {
       const bool telegramHost = strstr(url, "api.telegram.org") != nullptr;
 
       secureClient.setCACert(telegramHost ? TELEGRAM_CA : GITHUB_OTA_CA);
-      secureClient.setHandshakeTimeout(OTA_HTTP_TIMEOUT_MS);
+      secureClient.setHandshakeTimeout(OTA_HTTP_TIMEOUT_MS / 1000UL); // ESP32: segundos
       secureClient.setTimeout(OTA_HTTP_TIMEOUT_MS / 1000UL);
       begun = http.begin(secureClient, url);
    }

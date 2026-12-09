@@ -32,6 +32,7 @@
 #include "state_store.h"
 #include "status_msg.h"
 #include "sticker_maint.h"
+#include "tb_copy_budget.h"
 #include "tg_commands.h"
 #include "tg_event_queue.h"
 #include "tg_maint.h"
@@ -494,6 +495,43 @@ void testSessionLifecycle() {
 }
 
 // ---------------------------------------------------------------------------------------------
+// Achado F18: `lastFallTs.value == 0` e' a sentinela de "nunca houve FALTA" (o campo nasce zerado num
+// state.bin vazio ou depois de um reset de historico) e NAO pode ser resolvido no primeiro sync.
+// resolveSessionTimestamp() aceita qualquer SessionMillis <= syncMillis, INCLUSIVE o valor 0, e o
+// resultado seria o Epoch do instante do boot - um instante que nunca existiu, capaz de fazer o
+// RETORNO seguinte publicar uma "duracao da queda" ficticia. Por isso onTimeSynced() so' resolve o
+// campo quando ele carrega um instante (value != 0), o mesmo criterio que
+// demotePersistedSessionTimestamps() ja' aplica ao rebaixar o carimbo.
+// ---------------------------------------------------------------------------------------------
+void testLastFallSentinel() {
+   Timestamp empty;
+   EXPECT(empty.kind == TsKind::SessionMillis);
+   EXPECT(empty.value == 0);
+
+   // O perigo, documentado: sem a guarda, a sentinela vira Epoch no instante do sync.
+   Timestamp hazard = empty;
+   EXPECT(resolveSessionTimestamp(hazard, 1700000000UL, 60000UL));
+   EXPECT(hazard.kind == TsKind::Epoch);
+   EXPECT(hazard.value == 1700000000UL - 60UL);
+
+   // A guarda que o firmware usa: o campo vazio nunca chega a resolve(), porque o criterio e' o VALOR
+   // do campo (nao o tipo). Sem ela, o MESMO resolve() acima devolveria true e fabricaria o epoch.
+   Timestamp guarded = empty;
+   const bool carriesInstant = (guarded.value != 0);
+   EXPECT(!carriesInstant);
+   EXPECT(guarded.kind == TsKind::SessionMillis); // intocado
+   EXPECT(guarded.value == 0);
+
+   // Um instante real continua sendo resolvido: a guarda e' pelo VALOR do campo, nao pelo tipo.
+   Timestamp real;
+   real.kind = TsKind::SessionMillis;
+   real.value = 1;
+   EXPECT(real.value != 0);
+   EXPECT(resolveSessionTimestamp(real, 1700000000UL, 60000UL));
+   EXPECT(real.kind == TsKind::Epoch);
+}
+
+// ---------------------------------------------------------------------------------------------
 // Etapa 9: motivo do reset (esp_reset_reason) -> codigo ESTAVEL publicado em reboot_reason.
 // ---------------------------------------------------------------------------------------------
 void testResetCauseMapping() {
@@ -736,6 +774,36 @@ void testTgEventQueue() {
    EXPECT(r.pending);
    EXPECT(r.pendingRede);
    EXPECT(!r.second);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Espaco para REESCREVER pending.bin (include/tb_copy_budget.h). A reescrita grava um temporario AO LADO
+// do original e so' depois o promove: a particao precisa comportar as DUAS copias. Com o orcamento antigo
+// (512 KiB numa particao de 896 KiB) um arquivo grande nao cabia junto do temporario, a escrita falhava
+// no meio e o rename promovia um arquivo truncado.
+// ---------------------------------------------------------------------------------------------
+void testTbCopyBudget() {
+   constexpr size_t kTotal = 896U * 1024U; // particao LittleFS aprovada (partitions.csv)
+
+   // Arquivo pequeno: cabe com folga.
+   EXPECT(tb_copy_budget::fits(kTotal, 40U * 1024U, 30U * 1024U));
+
+   // Caso antigo, que truncava: orcamento de 512 KiB e a particao quase cheia.
+   EXPECT(!tb_copy_budget::fits(kTotal, 500U * 1024U, 430U * 1024U));
+
+   // Orcamento novo (384 KiB): o pior caso, com a particao no teto, ainda cabe.
+   EXPECT(tb_copy_budget::fits(kTotal, (384U * 1024U) + 8192U, 384U * 1024U));
+
+   // Borda exata: livre == copia + margem ainda cabe; um byte menos nao cabe.
+   const size_t source = 100U * 1024U;
+   const size_t usedAtBoundary = kTotal - source - tb_copy_budget::kMarginBytes;
+   EXPECT(tb_copy_budget::fits(kTotal, usedAtBoundary, source));
+   EXPECT(!tb_copy_budget::fits(kTotal, usedAtBoundary + 1U, source));
+
+   // Entradas invalidas nunca autorizam a reescrita (particao ausente, contabilidade impossivel, cheia).
+   EXPECT(!tb_copy_budget::fits(0, 0, 0));
+   EXPECT(!tb_copy_budget::fits(kTotal, kTotal + 1U, 0));
+   EXPECT(!tb_copy_budget::fits(kTotal, kTotal, 0));
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1763,8 +1831,10 @@ int main() {
    testLongOverlapIsReported();
    testTimestamps();
    testSessionLifecycle();
+   testLastFallSentinel();
    testResetCauseMapping();
    testTgRotation();
+   testTbCopyBudget();
    testOtaVersion();
    testMqttBackoff();
    testTelegramPollBackoff();

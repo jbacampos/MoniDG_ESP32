@@ -369,3 +369,52 @@ enquanto a `latest` for a 1.7.3 o force instala a 1.7.3 (downgrade real, exige n
 `/s` com as linhas novas; e, com `TEST_MODE = false`, o aviso de boot de três linhas. Nenhuma migração de
 `state.bin` é necessária (layout inalterado em 1244 B).
 
+## 12. Revisão estática de dez/2026 - lote 1 (fila de telemetria, `editQueue`, TLS, sentinela e marcador OTA)
+
+Revisão do código da 1.7.7 voltada aos caminhos de falha (rede, flash, reboot e combinações de estado), não
+ao caminho feliz. Cinco correções, todas isoladas: nenhuma altera o layout persistido (`state.bin` continua
+em 1244 B) nem o contrato de telemetria publicado no ThingsBoard.
+
+| # | Achado | Como ficou |
+|---|---|---|
+| F18 | **A FALTA confirmada depois do primeiro sync podia parar a fila do ThingsBoard.** `onTimeSynced()` resolvia `alive.timestamp`, `tgTimestamp`, `tgPending2Ts` e `lastFallTs`, mas **não** `redeFailStarted`. Se o NTP sincronizasse DURANTE a carência de 15 s, a FALTA era enfileirada com `SessionMillis` e `publishPendingTb()` parava nesse registro - a fila é FIFO, então **nenhum evento posterior** chegava ao ThingsBoard até um reboot (o sync só acontece uma vez por sessão). O aviso saía como "horário desconhecido" e a duração do RETORNO ficava impossível de calcular | `onTimeSynced()` resolve `redeFailStarted` quando `redeFailGraceActive`; `serviceRedeFailGrace()` resolve de novo (defensivo) antes do `enqueue()`/`onRedeTransition()`, e o log passa a mostrar o `kind` já resolvido |
+| F19 | **A `editQueue` ignorava o próprio agendamento.** `stickerAttemptEdit()` grava `nextAttemptEpoch` (900 s ou o `retry_after`), mas `serviceStickerMaint()` chamava a edição da cabeça da fila **sem** `stickerDecide()`: com link ruim cada passo do loop fazia um HTTPS bloqueante (cegando a aquisição) e, na falha, um `saveState()` que reescreve `state.bin` | a cabeça da fila passa pela MESMA decisão pura dos slots (`stickerDecide(...) == StickerAction::Edit`), então a falha transitória agenda a próxima tentativa como nos demais jobs |
+| F20 | **`setHandshakeTimeout()` recebido em milissegundos.** O core multiplica o argumento por 1000 (`handshake_timeout = valor * 1000` em `WiFiClientSecure.cpp`), então `10000` no MQTT significavam **2 h 46 min**, `OTA_HTTP_TIMEOUT_MS` no OTA significavam **4 h 10 min** e o Telegram ficava com o default de 120 s. Um handshake pendurado (TCP conectado com perda silenciosa) congelava o loop por minutos, sem o Task WDT intervir | `include/config.h` ganhou `TLS_HANDSHAKE_TIMEOUT_S = 10` (unidade documentada, medida em placa: 2-3 s); MQTT (`telemetry.cpp`) e Telegram (`telegram.cpp`) usam-na; o OTA passa `OTA_HTTP_TIMEOUT_MS / 1000UL` nos dois clientes |
+| F21 | **`lastFallTs` vazio virava epoch no primeiro sync.** `resolveSessionTimestamp()` aceita qualquer `SessionMillis <= syncMillis`, inclusive `value == 0` - a sentinela de "nunca houve FALTA". Sem guarda, o campo vazio era resolvido para o instante do boot e podia produzir uma duração fictícia num RETORNO sem queda prévia | `onTimeSynced()` só resolve quando `lastFallTs.value != 0`, o mesmo critério que `include/session_lifecycle.h` já aplica no rebaixamento; `testLastFallSentinel()` documenta o perigo e a guarda |
+| F22 | **O marcador de OTA podia contaminar o boot seguinte.** `pendingBootReason` só era limpo quando o aviso de boot era **entregue** ao Telegram; sem credencial, sem rede ou com queda de energia antes do envio, o boot seguinte (POWERON/WATCHDOG) era classificado como "Atualização OTA (/ota)" no chat e no ThingsBoard | `setup()` zera o marcador logo após `runPendingOtaIfRequested()`: o motivo já está em `bootReasonCode` (RAM), usado pelo snapshot obrigatório e pelo aviso. No caminho de sucesso o OTA já reiniciou, então o trecho só roda quando nada foi instalado |
+
+| Item | Valor |
+|---|---|
+| Harness | `testLastFallSentinel()` (novo, 11 verificações) - **840 verificações, 0 falhas** (814 sem ArduinoJson) |
+| Build | `SUCCESS`, 0 warnings, Flash 1.064.213 B (67,7%), RAM 51.208 B (15,6%) |
+| Persistência | `sizeof(PersistedState)` inalterado (1244 B) - sem migração, `kLegacySizes` intocado |
+
+**A confirmar em placa**: (a) FALTA confirmada **depois** do primeiro sync (a fila do ThingsBoard deve
+drenar, sem parar no registro da queda); (b) sticker apagado com link instável (a edição deve respeitar
+`nova tentativa em 900s`, sem repetir a cada passo do loop); (c) um boot após `/ota` sem Telegram (o motivo
+publicado deve ser o real, não "Atualização OTA").
+
+## 13. Revisão estática de dez/2026 - lote 2 (integridade do `pending.bin`, comandos que reiniciam, troca de ambiente)
+
+Segundo lote da mesma revisão: tudo o que pode **perder histórico** ou **reiniciar sem cumprir o comando**.
+Nenhuma mudança de layout persistido (`state.bin` continua 1244 B; `pending.bin` continua RDG2 16 B/registro).
+
+| # | Achado | Como ficou |
+|---|---|---|
+| F23 | **A reescrita de `pending.bin` podia promover um arquivo truncado.** `migrateLegacyFormat()` e `transformRecords()` (usada no saneamento do boot, no rebaixamento de sessão e na conversão pós-NTP) gravavam o temporário **sem conferir o retorno de `dst.write()`** e promoviam com `rename()`. Com a partição cheia, a cópia parava no meio e o histórico íntegro era substituído por um truncado. Agravante: o orçamento de 512 KiB numa partição de 896 KiB impedia a convivência das duas cópias acima de ~430 KiB | (a) cada escrita é conferida e o tamanho do temporário é validado contra os bytes escritos; qualquer escrita curta remove `PENDING_TMP` e **preserva o original**, com log explícito; (b) `include/tb_copy_budget.h` (novo, puro e testado no host) decide se há espaço para as duas cópias **antes** de criar o temporário; (c) `TB_LOG_BUDGET_BYTES` passou de 512 KiB para **384 KiB**, para o pior caso caber com margem |
+| F23b | **`begin()` reprovado pulava o rebaixamento de sessão.** O `setup()` só chamava `invalidateSessionTimestamps()` quando `tbQueue.begin()` retornava `true`; com o reparo recusado, um `SessionMillis` de sessão anterior sobrevivia e a conversão pós-NTP o resolveria contra a referência nova - exatamente a "época inventada" que a arquitetura proíbe | o rebaixamento passou a ser chamado **independentemente** do reparo (`transformRecords()` é no-op seguro para formato desconhecido/arquivo ausente) |
+| F24 | **`/reboot` e `/ota` reiniciavam sem confirmar a persistência.** `saveState()` era `void` (gravava ou não, só logava). Sem gravar o `tgUpdateOffset`, o `/reboot` volta no boot seguinte e se repete; no `/ota`, o aparelho respondia *"Reiniciando para atualizar"* e reiniciava **sem o pedido gravado** - nada era instalado | `saveState()` devolve `bool` (a gravação já inclui verificação por leitura de volta em `state_store.cpp`). Os dois comandos agora **gravam primeiro, conferem, e só então** respondem/reiniciam; em falha fazem rollback dos campos (`tgUpdateOffset`, `otaRequested`, `otaAssetUrl`, `pendingBootReason`) e avisam o operador |
+| F25 | **A troca de ambiente herdava a carência da queda e o espelho da linha visual.** `resetCrossEnvironmentStore()` limpava filas, IDs e offsets, mas não `redeFailGraceActive`/`redeFailStarted`/`redeFailState`: uma queda medida no ambiente anterior podia ser confirmada no novo (ThingsBoard e chat recebendo um evento que nunca mediram). O espelho em RAM da linha visual também sobrevivia, e `enqueueVisual()` suprimiria por "duplicata" a **primeira** linha do chat novo | a troca de ambiente zera a carência e o snapshot (`redeFailState`), reinicia a referência monotônica e invalida o espelho (`visualStateKnown = false`, `lastVisualState` zerado), de modo que a primeira transição do destino novo é sempre publicada |
+
+| Item | Valor |
+|---|---|
+| Harness | `testTbCopyBudget()` (novo, 8 verificações) - **848 verificações, 0 falhas** |
+| Build | `SUCCESS`, 0 warnings, Flash 1.065.529 B (67,7%), RAM 51.208 B (15,6%) |
+| Persistência | `state.bin` 1244 B e `pending.bin` RDG2 inalterados - sem migração |
+
+**A confirmar em placa**: (a) partição cheia (`pending.bin` no teto de 384 KiB) com migração pendente - o log
+deve dizer `original preservado` e o histórico não pode encolher; (b) `/reboot` e `/ota` com `state.bin`
+ilegível (por exemplo, partição cheia) - devem **recusar** e continuar operando, sem repetir o comando;
+(c) trocar `TEST_MODE` com uma carência aberta - o chat/ThingsBoard do destino novo não pode receber a
+FALTA do ambiente anterior e a primeira linha visual deve aparecer.
+

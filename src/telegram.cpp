@@ -140,6 +140,11 @@ namespace {
       // (TELEGRAM_RESPONSE_TIMEOUT_MS), so 2 s is only the socket-level bound.
       client->setTimeout(2);
 
+      // Bounded handshake, also in SECONDS (the core multiplies by 1000). Without this call the client
+      // kept the core default (120 s): a handshake stuck after the TCP connect blocked the whole loop
+      // for two minutes, with no Task WDT intervention. Measured handshakes here cost 2-3 s.
+      client->setHandshakeTimeout(TLS_HANDSHAKE_TIMEOUT_S);
+
       // setBufferSizes(4096, 512) is a BearSSL (ESP8266) call and does not exist here; the ESP32 TLS
       // client allocates its own buffers and closeConnection() releases them.
 
