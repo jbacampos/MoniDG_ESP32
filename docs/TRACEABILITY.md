@@ -813,7 +813,7 @@ executavel fica em `docs/ETAPA13_ROTEIRO_BANCADA.md`.
 | Item | Comando | Resultado |
 |---|---|---|
 | Build limpo (do zero) | `pio run -t clean` + `pio run` | **SUCCESS em 51 s, 0 warnings, 0 erros** - 1.057.849 B (67,3%), RAM 50.712 B (15,5%) |
-| Harness host | `g++ -std=c++1z -Wall -Wextra -Iinclude -I<ArduinoJson>` | **779 verificacoes, 0 falhas** |
+| Harness host | `g++ -std=c++1z -Wall -Wextra -Iinclude -I<ArduinoJson>` | **782 verificacoes, 0 falhas** |
 | Origem intacta | `pio run -e nodemcuv2` no `Monitora_DG` | **SUCCESS** - 511.019 B (48,9%), RAM 48.168 B (58,8%) |
 
 ### Ensaio prolongado - 2 h em placa real (2026-12-08)
@@ -889,6 +889,11 @@ Achados (detalhe e severidade em `docs/ETAPA13_CHECKLIST.md`, secao 7):
   com a fila cheia, recusam esse snapshot (`dropped`) em vez do estado atual. Coberto por
   `testVisualQueue()` (**577 verificacoes, 0 falhas**) e provado em placa no reteste de 09/12 10:01-10:08
   (`snapshot da queda coalescido (dropped=4)`, fila drenada em ordem ate `id=985` = estado atual).
+  **Refinamento (09/12 11:39, 1.7.5)**: com a fila VAZIA o snapshot retro-datado fazia o espelho REGREDIR -
+  "rede disponivel" e "alimentacao pela rede" caindo juntas produzem um snapshot "tudo apagado" que so' e'
+  confirmado 15 s depois, quando o chat ja mostrava o offgrid ligado, e ele substituia a linha correta.
+  `visualBackDatedAccepted()` (`include/tg_maint.h`) so' aceita o snapshot quando **ha transicao mais nova
+  esperando**; com a fila vazia ele e' descartado (e' historia, nao espelho de estado).
 - **O poll do Telegram nao espacava as falhas** (achado **F6** dos ensaios de 09/12): com o Wi-Fi de pe e o
   DNS morto cada `getUpdates` custava ~14,0 s e o poll continuava tentando a cada 20 s - o loop ficou cego
   em ~56 % de uma janela de 273 s, com pior intervalo de **28.118 ms**. **Corrigido na 1.7.3**:
@@ -922,11 +927,11 @@ Achados (detalhe e severidade em `docs/ETAPA13_CHECKLIST.md`, secao 7):
   `LostSession`) sao **omitidas**, nunca inventadas. Coberto por `testEventDuration()` e
   `testStickerLongText()`.
 - **Pendencias de integracao** (todas executaveis por `docs/ETAPA13_ROTEIRO_BANCADA.md`): publicar a
-  release `v1.7.5` com `dist/MoniDG.bin` (**1.067.904 B**), repetir a Fase 3 para confirmar F11 e F15 em
+  release `v1.7.5` com `dist/MoniDG.bin` (**1.068.016 B**), repetir a Fase 3 para confirmar F11 e F15 em
   placa e a Fase 6 para conferir a duracao no chat. Executados em 09/12/2026: release v1.7.3 publicada e
   instalada por `/ota`; internet fora do ar (08:24-08:39 e 10:32-10:40); Wi-Fi fora do ar (09:17-10:08, 4
   quedas); **queda de energia (10:57-11:01, boot #38)**; e a regressao de `/s`, `/reboot`, `/ota` e das
-  entradas com a carencia de 15 s (08:57-09:04). Harness host: **779 verificacoes, 0 falhas**.
+  entradas com a carencia de 15 s (08:57-09:04). Harness host: **782 verificacoes, 0 falhas**.
 
 
 `src/time_source.cpp`, `src/telegram.cpp`) divergem de proposito e tem os deltas listados por etapa.

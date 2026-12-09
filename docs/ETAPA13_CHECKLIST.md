@@ -15,7 +15,7 @@ Convencoes desta lista:
 | Item | Como | Resultado |
 |---|---|---|
 | Build limpo (do zero) | `pio run -t clean` + `pio run` | **PROVADO** - 51 s, **0 warnings**, **0 erros**, 1.057.849 B (67,3% do slot), RAM 50.712 B (15,5%) |
-| Harness host | `g++ -std=c++1z -Wall -Wextra -Iinclude -I<ArduinoJson>` + executar | **PROVADO** - **683 verificacoes, 0 falhas** |
+| Harness host | `g++ -std=c++1z -Wall -Wextra -Iinclude -I<ArduinoJson>` + executar | **PROVADO** - **782 verificacoes, 0 falhas** |
 | Origem intacta | `pio run -e nodemcuv2` no `Monitora_DG` | **PROVADO** - SUCCESS, 511.019 B (48,9%), RAM 48.168 B (58,8%) |
 
 ## 2. Reinicios e persistencia
@@ -168,6 +168,14 @@ correcao de F7) e `%TEMP%\cap_regressao.txt` (08:57:23 -> 09:04).
 - **Hardware (09/12 10:01-10:08, build 1.7.3)**: `snapshot da queda coalescido (dropped=4)` e a fila
   drenou em ordem (`id=979..985`), **terminando em `rede=0 alim_rede=0 offgrid=1 gerador=0`** (o chat fecha
   no estado atual); as transicoes seguintes (`986`, `989`) mantiveram a ordem.
+- **Refinamento (09/12 11:39, 1.7.5)**: quando "rede disponivel" e "alimentacao pela rede" caem **juntas**,
+  o snapshot da queda e' "tudo apagado" e so' e' confirmado 15 s depois - tempo suficiente para o offgrid
+  ser ligado e a linha do chat ja estar correta. O `pushFront` colocava esse snapshot **velho** como a
+  unica linha da fila, e ele substituia o estado atual (o operador viu os 4 LEDs apagados). Agora
+  `visualBackDatedAccepted()` (`include/tg_maint.h`) so' aceita o snapshot retro-datado quando **ja existe
+  transicao mais nova esperando**; com a fila vazia ele e' descartado
+  (`TG: snapshot da queda descartado (fila vazia; o chat ja mostra o estado atual)`). Sem nenhuma linha
+  enviada ainda o snapshot continua valendo. `testVisualSendDecision()` +3 verificacoes.
 - Build: `SUCCESS`, 0 warnings, Flash 1.058.501 B (67,3%), RAM 50.712 B (15,5%); `dist/MoniDG.bin` =
   **1.065.072 B**.
 
@@ -280,8 +288,8 @@ e, depois de o sticker ser apagado e a mensagem simplificada:
 | Edicao | `stickerAttemptEdit()` usa o texto longo quando existe (`... resultado=0 (com duracao)`) e remove a entrada depois de aplicada |
 | Migracao | `sizeof(PersistedState)`: **776 -> 1244 B**; `kLegacySizes` ganhou 776 (o `state.bin` da 1.7.4 continua sendo prefixo exato) |
 | Logica pura | `include/event_duration.h` (`eventElapsedMs`, `formatEventElapsed`) com teto de 49 dias (limite do `formatUptime`, uint32) |
-| Harness | `testEventDuration()` (22) + `testStickerLongText()` (20) + 24 das migracoes - **779 verificacoes, 0 falhas** |
-| Build | `SUCCESS`, 0 warnings, Flash 1.061.321 B (67,5%), RAM 51.208 B (15,6%); `dist/MoniDG.bin` = **1.067.904 B** (MD5 `6148af20...`) |
+| Harness | `testEventDuration()` (22) + `testStickerLongText()` (20) + 24 das migracoes - **782 verificacoes, 0 falhas** |
+| Build | `SUCCESS`, 0 warnings, Flash 1.061.437 B (67,5%), RAM 51.208 B (15,6%); `dist/MoniDG.bin` = **1.068.016 B** (MD5 `6957bf3c...`) |
 
 Nuance registrada no codigo: um **RETORNO reconstruido no boot** (a luz voltou com o aparelho desligado)
 usa o mesmo `lastFallTs`, entao a duracao termina no instante do boot - que e' exatamente o instante que a

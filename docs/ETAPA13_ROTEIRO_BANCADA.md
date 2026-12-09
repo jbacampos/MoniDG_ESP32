@@ -27,7 +27,7 @@ Ferramentas criadas para este roteiro:
 cd "D:\João\OneDrive\Documentos\Arduino\MoniDG_ESP32"
 git status --porcelain              # tem que estar vazio
 git log --oneline -1                # c25c6e3 (ou mais novo)
-Get-Item dist\MoniDG.bin            # 1.067.904 B - binario pronto para publicar
+Get-Item dist\MoniDG.bin            # 1.068.016 B - binario pronto para publicar
 Test-Path "$env:TEMP\soak_e13.done" # True = ensaio terminou
 ```
 
@@ -58,7 +58,7 @@ $r = Invoke-RestMethod 'https://api.github.com/repos/jbacampos/MoniDG_ESP32/rele
 $r.assets | ForEach-Object { "$($_.name) = $($_.size) B" }
 ```
 
-**Esperado**: `tag=v1.7.5 draft=False prerelease=False` e `MoniDG.bin = 1067904 B`.
+**Esperado**: `tag=v1.7.5 draft=False prerelease=False` e `MoniDG.bin = 1068016 B`.
 
 > Opcional e recomendado: **apague o asset da v1.7.1** (ou a release inteira). Aquela imagem nao tem a
 > correcao do `Accept` e, se for instalada, deixa o aparelho sem conseguir baixar atualizacoes futuras.
@@ -235,6 +235,7 @@ Com a captura aberta (`.\tools\captura_serial.ps1 -Seconds 900 -Out "$env:TEMP\c
 | poll do Telegram | `TG POLL: falha lenta` (só na 1.7.3+) |
 | retry da notificacao | `TG: retry ... (falha lenta; DNS/rota)` (só na 1.7.4+) |
 | fila de avisos FALTA/RETORNO | `TG estado: ... redePend=` / `segundo=` / `TG: proximo aviso na fila` |
+| snapshot da queda | `TG: snapshot da queda descartado (fila vazia` / `coalescido` |
 | duracao da queda | `TG: TEXT_RET duracao da queda=` e `Duração:` na mensagem (só na 1.7.5+) |
 | texto simplificado | `TG: sticker: texto simplificado id=N resultado=0 (com duracao)` |
 | pior heap | `minfree=` / `\| min ` |
@@ -261,6 +262,6 @@ Com a captura aberta (`.\tools\captura_serial.ps1 -Seconds 900 -Out "$env:TEMP\c
 | 09/12 10:57-11:01 | 5 - queda de energia | OK | boot #38 `boot_reason=1`, estado/fila preservados, aviso `id=1001`, NTP + historico convertidos, LEDs `id=1002`, `gaps=0` |
 | 09/12 08:57-09:04 | 6 - comandos/entradas | OK | `/s` (933, 947), `/reboot` (boot #30), `/ota` (ja atualizado), carencia de 15 s descartando a queda transitoria, FALTA/RETORNO com stickers 940/941/943/944 |
 | 09/12 | 1 - release **v1.7.4** publicada | **PENDENTE** | asset `1.066.112 B` (F11+F15); tag `v1.7.4` |
-| 09/12 | 1 - release **v1.7.5** publicada | **PENDENTE** | asset `dist\MoniDG.bin` = 1.067.904 B (duracao da queda); tag `v1.7.5` |
+| 09/12 | 1 - release **v1.7.5** publicada | **PENDENTE** | asset `dist\MoniDG.bin` = 1.068.016 B (duracao da queda); tag `v1.7.5` |
 
 
