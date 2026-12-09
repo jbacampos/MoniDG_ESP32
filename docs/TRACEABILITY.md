@@ -813,7 +813,7 @@ executavel fica em `docs/ETAPA13_ROTEIRO_BANCADA.md`.
 | Item | Comando | Resultado |
 |---|---|---|
 | Build limpo (do zero) | `pio run -t clean` + `pio run` | **SUCCESS em 51 s, 0 warnings, 0 erros** - 1.057.849 B (67,3%), RAM 50.712 B (15,5%) |
-| Harness host | `g++ -std=c++1z -Wall -Wextra -Iinclude -I<ArduinoJson>` | **588 verificacoes, 0 falhas** |
+| Harness host | `g++ -std=c++1z -Wall -Wextra -Iinclude -I<ArduinoJson>` | **683 verificacoes, 0 falhas** |
 | Origem intacta | `pio run -e nodemcuv2` no `Monitora_DG` | **SUCCESS** - 511.019 B (48,9%), RAM 48.168 B (58,8%) |
 
 ### Ensaio prolongado - 2 h em placa real (2026-12-08)
@@ -894,14 +894,28 @@ Achados (detalhe e severidade em `docs/ETAPA13_CHECKLIST.md`, secao 7):
   em ~56 % de uma janela de 273 s, com pior intervalo de **28.118 ms**. **Corrigido na 1.7.3**:
   `include/tg_poll_backoff.h` (puro, mesma forma do `tb_backoff.h`) e `pollDelayMs_` em `Telegram` - falha
   lenta (>= 5 s) salta ao teto de 60 s, falha rapida dobra 20 -> 40 -> 60 s e o sucesso volta a 20 s; log
-  novo `TG POLL: falha lenta (...)`. Coberto por `testTelegramPollBackoff()` (**588 verificacoes, 0
-  falhas**); confirmacao em placa depende de repetir a Fase 3 do roteiro.
+  novo `TG POLL: falha lenta (...)`. Coberto por `testTelegramPollBackoff()` e **provado em placa** na
+  reexecucao de 09/12 10:32-10:40 (3 polls espacados de 74 s, `TG POLL: falha lenta (14048ms; DNS/rota);
+  proximo poll em 60000ms`). O harness ficou em 588 verificacoes nesta etapa.
+- **A FALTA e o RETORNO de uma mesma indisponibilidade se cancelavam** (achado **F11**): o notificador
+  guardava UM evento pendente e derivava a direcao do estado ATUAL no momento do envio; com o par inteiro
+  dentro de uma queda de Wi-Fi o RETORNO sobrescrevia o instante da FALTA e o coalescing descartava os
+  dois (nada aparecia no chat). **Corrigido na 1.7.4**: `include/tg_event_queue.h` (puro) com duas
+  posicoes, cada uma com direcao e instante; `PersistedState` cresceu de 764 para **776 B** (prefixo
+  exato mantido, `kLegacySizes` ganhou 764) e `startSequence()` passou a usar a direcao do evento.
+  Coberto por `testTgEventQueue()` (27 verificacoes) + a migracao do layout novo.
+- **Os retries da notificacao nao tinham "falha lenta"** (achado **F15**): cada tentativa com o DNS morto
+  custa ~14 s e a curva 3/6/12/24 s mantinha a sequencia insistindo - a FALTA levou **121 s**
+  (`total=121176ms`) e o pior intervalo do loop voltou a 28.241 ms por retry empilhado com o TB.
+  **Corrigido na 1.7.4**: `nextTelegramRetryDelay()` em `include/tg_poll_backoff.h` (falha >= 5 s salta ao
+  teto de 60 s), alimentada pela duracao real da requisicao (`Telegram::lastRequestDurationMs()`).
+  Coberto por `testTelegramRetryBackoff()` (13 verificacoes).
 - **Pendencias de integracao** (todas executaveis por `docs/ETAPA13_ROTEIRO_BANCADA.md`): publicar a
-  release `v1.7.3` com `dist/MoniDG.bin` (**1.065.072 B**); repetir a Fase 3 para confirmar F6 em placa;
-  queda de energia deliberada; e a decisao sobre FALTA+RETORNO coalescidos quando o par acontece inteiro
-  dentro de uma queda de rede (F11). Executados em 09/12/2026: internet fora do ar (08:24-08:39), Wi-Fi
-  fora do ar (09:17-10:08, 4 quedas) e a regressao de `/s`, `/reboot`, `/ota` e das entradas com a carencia
-  de 15 s (08:57-09:04).
+  release `v1.7.4` com `dist/MoniDG.bin` (**1.066.112 B**) e repetir a Fase 3 para confirmar F11 e F15 em
+  placa. Executados em 09/12/2026: release v1.7.3 publicada e instalada por `/ota`; internet fora do ar
+  (08:24-08:39 e 10:32-10:40); Wi-Fi fora do ar (09:17-10:08, 4 quedas); **queda de energia (10:57-11:01,
+  boot #38)**; e a regressao de `/s`, `/reboot`, `/ota` e das entradas com a carencia de 15 s
+  (08:57-09:04). Harness host: **683 verificacoes, 0 falhas**.
 
 
 `src/time_source.cpp`, `src/telegram.cpp`) divergem de proposito e tem os deltas listados por etapa.

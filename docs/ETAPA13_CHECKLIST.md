@@ -15,7 +15,7 @@ Convencoes desta lista:
 | Item | Como | Resultado |
 |---|---|---|
 | Build limpo (do zero) | `pio run -t clean` + `pio run` | **PROVADO** - 51 s, **0 warnings**, **0 erros**, 1.057.849 B (67,3% do slot), RAM 50.712 B (15,5%) |
-| Harness host | `g++ -std=c++1z -Wall -Wextra -Iinclude -I<ArduinoJson>` + executar | **PROVADO** - **588 verificacoes, 0 falhas** |
+| Harness host | `g++ -std=c++1z -Wall -Wextra -Iinclude -I<ArduinoJson>` + executar | **PROVADO** - **683 verificacoes, 0 falhas** |
 | Origem intacta | `pio run -e nodemcuv2` no `Monitora_DG` | **PROVADO** - SUCCESS, 511.019 B (48,9%), RAM 48.168 B (58,8%) |
 
 ## 2. Reinicios e persistencia
@@ -89,12 +89,12 @@ Executavel sem depender de mim: **`docs/ETAPA13_ROTEIRO_BANCADA.md`** (passo a p
 resultado esperado e como reverter). Ferramentas de apoio: `tools/captura_serial.ps1` (captura a serial
 por N segundos, com `-Reset` opcional) e `tools/analisa_ensaio.ps1` (extrai as metricas de um log).
 
-1. Publicar a release **v1.7.3** com o asset `dist/MoniDG.bin` (nome exato, **1.065.072 B**) e conferir com
-   `/ota` - **PENDENTE**.
-2. Internet fora do ar (ThingsBoard + Telegram) - **EXECUTADO** em 09/12 08:24-08:39 (`cap_sem_internet.txt`);
-   o achado **F6** (poll do Telegram) foi corrigido na 1.7.3 - **repetir a fase** para confirmar em placa.
+1. Publicar a release **v1.7.4** com o asset `dist/MoniDG.bin` (nome exato, **1.066.112 B**) e conferir
+   com `/ota` - **PENDENTE**.
+2. Internet fora do ar (ThingsBoard + Telegram) - **EXECUTADO** em 09/12 08:24-08:39 (`cap_sem_internet.txt`)
+   e reexecutado em 10:32-10:40 com a 1.7.3 (F6 provado); resta confirmar **F15** e **F11** na 1.7.4.
 3. Wi-Fi fora do ar - **EXECUTADO** em 09/12 09:17-10:08 (`cap_sem_wifi.txt`), com 4 quedas e fila offline.
-4. Queda de energia deliberada - roteiro, Fase 5 - **PENDENTE**.
+4. Queda de energia deliberada - **EXECUTADO** em 09/12 10:57-11:01 (`cap_queda_energia.txt`), ver secao 8.
 5. Regressao de comandos e entradas - **EXECUTADO** em 09/12 08:57-09:04 (`cap_regressao.txt`).
 ## 7. Achados do evento real de 09/12 (queda de energia + queda de rede)
 
@@ -147,7 +147,8 @@ correcao de F7) e `%TEMP%\cap_regressao.txt` (08:57:23 -> 09:04).
 | F8 | Com a fila cheia, o snapshot retro-datado e' recusado (`pushFront` devolve falso e incrementa `dropped`), preservando o estado atual; num burst maior que 8 transicoes **algo** e' coalescido (agora o "flash" da queda, nunca o estado atual). | P3 | comportamento documentado |
 | F9 | Na borda de uma queda de Wi-Fi o `WiFi.status()` voltou a `CONNECTED` por um instante: um `TB: connect` passou (`ok=1`, 2,1 s) e o `getUpdates` seguinte morreu **dentro do handshake** (`start_ssl_client: -76`) custando **9,7 s** - o pior intervalo do ensaio (**11,9 s**) veio dai, nao da queda em si. | P3 | aberto - limite conhecido do core 2.0.17 (o `connect()` nao tem timeout) |
 | F10 | `[E][ssl_client.cpp:37] ... (-76) UNKNOWN ERROR CODE (004C)` a **cada** perda de link (8x no ensaio de Wi-Fi, 2x no de internet). Ruido do TLS em socket morto; as conexoes seguintes sao recriadas e voltam a `ok=1`. | P3 | aberto - opcional fechar os clientes TLS na borda `REDE: sem conexao` |
-| F11 | Nos ensaios, os pares FALTA+RETORNO que aconteceram **inteiros dentro** da queda de Wi-Fi nao geraram mensagem no chat (o estado final coincidia com o ultimo notificado). So o evento que continuou em falta depois da volta gerou FALTA (sticker `965`, texto `966`). | decisao | a confirmar: hoje protege contra ruido, mas o operador nao ve a FALTA no chat |
+| F11 | Nos ensaios, os pares FALTA+RETORNO que aconteceram **inteiros dentro** da queda de Wi-Fi nao geraram mensagem no chat (o estado final coincidia com o ultimo notificado). So o evento que continuou em falta depois da volta gerou FALTA (sticker `965`, texto `966`). | **P2** | **RESOLVIDO na 1.7.4** - ver abaixo |
+| F15 | **Os retries da notificacao nao tinham "falha lenta"**: com o DNS morto cada tentativa da sequencia custa ~14 s e a curva 3/6/12/24 s insistia rapido, somando 4 tentativas (56 s) em `DEL_FALL`. A FALTA (`total=121176ms`) so saiu quando a internet voltou, e o pior intervalo do loop (**28.241 ms**) veio de um retry empilhado com uma tentativa do TB. | **P2** | **RESOLVIDO na 1.7.4** - ver abaixo |
 | F3 | `E (...) wifi:sta is connecting, return error` + `[E][WiFiSTA.cpp:278] begin(): connect failed!` confirmados nos dois ensaios (2-3 linhas por queda, ~21 tentativas reais). Nao atrapalha a reconexao. | P3 | aberto - opcional |
 
 **Cobertura finalmente provada neste ensaio**: fila de telemetria crescendo com a rede fora
@@ -188,13 +189,65 @@ correcao de F7) e `%TEMP%\cap_regressao.txt` (08:57:23 -> 09:04).
 - **A confirmar em placa**: repetir a Fase 3 (internet fora do ar) e conferir a linha `TG POLL: falha
   lenta` a cada ~74 s (14 s de chamada + 60 s de espera) e a reducao dos avisos `amostragem atrasada`.
 
+### Correcao de F11 (fila de avisos FALTA/RETORNO)
+
+- `include/tg_event_queue.h` (**novo**, puro, testavel no host): `TgEventQueue` com **DUAS** posicoes,
+  cada uma com direcao (`pendingRede`) e **instante proprio**. `tgEventPush()` preserva o evento de
+  direcao oposta na segunda posicao (mesma direcao apenas coalesce o instante) e `tgEventPop()` promove
+  o segundo evento ou reconcilia o estado atual.
+- `include/types.h`: tres campos e um `Timestamp` apendados no fim de `PersistedState`
+  (`tgPendingRede`, `tgPending2`, `tgPending2Rede`, `tgPending2Ts`) - o layout vai de **764** para
+  **776 B** e o `state.bin` antigo continua sendo um prefixo exato (`kLegacySizes` ganhou 764 em
+  `include/state_store.h`).
+- `src/telegram_notifier.cpp`: `onRedeTransition()` enfileira com a direcao do evento, `startSequence()`
+  usa a direcao **do evento** (nao a do estado atual, que ja pode ter voltado), `finishSequence()`
+  consome a fila e `abortSequence()` limpa as duas posicoes; a coalescencia do `update()` respeita a
+  segunda posicao. `include/session_lifecycle.h` e o NTP tambem rebaixam/resolvem `tgPending2Ts`.
+- **Efeito**: FALTA e RETORNO de uma mesma indisponibilidade saem **os dois** no chat, cada um com o seu
+  instante; o log mostra `TG: inicio FALTA ... fila=2` e, ao terminar, `TG: proximo aviso na fila`.
+- **Harness**: `testTgEventQueue()` (27 verificacoes) + 21 da migracao do layout novo - **683
+  verificacoes, 0 falhas**.
+
+### Correcao de F15 (retries da notificacao com falha lenta)
+
+- `include/tg_poll_backoff.h`: `TELEGRAM_RETRY_BACKOFF_MIN_MS/MAX_MS` movidas de `config.h` para la e
+  nova funcao pura `nextTelegramRetryDelay(attempts, attemptDurationMs, retryAfterMs)`: falha rapida
+  dobra 3/6/12/24/48/60 s; **falha lenta (>= 5 s) salta direto ao teto de 60 s**; `retry_after` (429)
+  continua vencendo quando pede mais.
+- `include/telegram.h` + `src/telegram.cpp`: `lastRequestDurationMs()` expoe a duracao da ultima
+  requisicao; `TelegramNotifier::scheduleRetry()` e `telegramRetrySchedule()` (aviso de boot, linha de
+  LEDs, exclusoes) usam a funcao pura e marcam o log com `(falha lenta; DNS/rota)`.
+- **Efeito**: numa queda de internet os retries ficam espacados de ~60 s em vez de 3/6/12/24 s - a
+  cadeia de `DEL_FALL` cai de 4 tentativas (56 s de loop cego) para ~1 a cada 74 s, e o pior intervalo
+  deixa de somar dois blocos de 14 s.
+- **Harness**: `testTelegramRetryBackoff()` (13 verificacoes).
+- Build: `SUCCESS`, 0 warnings, Flash 1.059.533 B (67,4%), RAM 50.728 B; `dist/MoniDG.bin` =
+  **1.066.112 B** (MD5 `68663c81...`).
+
 ### Pendencias que sobraram deste ensaio
 
-1. Publicar a release **v1.7.3** e conferir `/ota` (Fase 1 do roteiro).
-2. **Repetir a Fase 3** (internet fora do ar) para confirmar em placa a correcao de **F6**
-   (`TG POLL: falha lenta`).
-3. F11: decidir se FALTA+RETORNO dentro de uma queda de rede deve aparecer no chat.
-4. Fase 5 (queda de energia deliberada) continua pendente.
+1. Publicar a release **v1.7.4** com `dist/MoniDG.bin` (1.066.112 B) e conferir `/ota` (Fase 1 do roteiro).
+2. **Repetir a Fase 3** (internet fora do ar) para confirmar em placa as correcoes **F6** (`TG POLL: falha
+   lenta`), **F15** (`TG: retry ... (falha lenta; DNS/rota)` a cada ~60 s) e **F11** (FALTA **e** RETORNO
+   saindo os dois depois da volta, com a FALTA no instante original).
+3. Fase 5 (queda de energia) - **PROVADA** em 09/12 10:57-11:01 (`cap_queda_energia.txt`): boot #38,
+   `boot_reason=1`, estado/fila preservados, aviso de boot `id=1001`, NTP + historico convertidos,
+   `pending.bin` drenado e LEDs `id=1002` no estado atual.
+4. Opcionais P3: F9 (9,7 s na borda da reconexao), F10 (`[E][ssl_client] -76`) e F3 (ruido do driver).
+
+### Fase 5 - registro da captura valida (09/12 10:57:59 -> 11:01:59)
+
+`%TEMP%\cap_queda_energia.txt`, 22 s de log depois de religar:
+
+| Item | Evidencia |
+|---|---|
+| Banner / motivo | `fw=1.7.3`, `MD5 bb0cbb75…` (asset da release), `BOOT: registro #38`, `execucao anterior: sim (301s, heap 195892, min 125172, rssi -73)`, `boot_reason=1 (Energiza????o)` |
+| Estado persistido | `Entradas iniciais: rede=0 alim_rede=0 offgrid=1 gerador=0` = o deixado pelo ensaio anterior |
+| Fila/historico | `pending.bin=20 B (1 reg)`, `head=0`, **`gaps=0`** -> drenado (`TB: publishPending fim head=0 ok=1`) |
+| Relogio | `RELOGIO sem referencia` (TsKind=SessionMillis) -> `sincronizado via NTP` -> `HISTORICO ... convertidos para Epoch` -> `ordem=ok` |
+| Aviso de boot | `notificacao de boot enviada (motivo=Energiza????o) id=1001` + `notificacao de boot anterior apagada` (999) |
+| Linha visual | `LEDs enviados rede=0 alim_rede=0 offgrid=1 gerador=0 id=1002` + `LEDs antigos apagados` (1000) |
+| Sem loop de reinicio | `getUpdates ok=1` aos 22 s, `offset=406423169` inalterado, um unico banner |
 
 
 

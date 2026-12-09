@@ -27,23 +27,24 @@ Ferramentas criadas para este roteiro:
 cd "D:\João\OneDrive\Documentos\Arduino\MoniDG_ESP32"
 git status --porcelain              # tem que estar vazio
 git log --oneline -1                # c25c6e3 (ou mais novo)
-Get-Item dist\MoniDG.bin            # 1.065.072 B - binario pronto para publicar
+Get-Item dist\MoniDG.bin            # 1.066.112 B - binario pronto para publicar
 Test-Path "$env:TEMP\soak_e13.done" # True = ensaio terminou
 ```
 
-**Anotar**: versao instalada na placa (mande `/s` no chat: deve dizer `Versao: 1.7.3`).
+**Anotar**: versao instalada na placa (mande `/s` no chat: deve dizer `Versao: 1.7.4`).
 
 ---
 
-## Fase 1 - Publicar a release v1.7.3 (10 min, no site do GitHub)
+## Fase 1 - Publicar a release v1.7.4 (10 min, no site do GitHub)
 
 1. Abra `https://github.com/jbacampos/MoniDG_ESP32/releases/new`.
-2. **Tag**: `v1.7.3` (criar a tag no publish, target `main`).
-3. **Titulo**: `MoniDG 1.7.3 - linha visual de LEDs sempre no estado atual`.
-4. **Descricao** (sugestao): correcao da ordem da linha visual de LEDs (o snapshot da FALTA, capturado no
-   instante da queda e confirmado 15 s depois, passa a entrar no **inicio** da fila - antes ele entrava no
-   fim e o chat terminava mostrando o estado do instante da queda em vez do atual); com a fila cheia o
-   snapshot retro-datado e' descartado e o estado atual nunca e' perdido.
+2. **Tag**: `v1.7.4` (criar a tag no publish, target `main`).
+3. **Titulo**: `MoniDG 1.7.4 - FALTA+RETORNO sempre no chat e retries com falha lenta`.
+4. **Descricao** (sugestao): a FALTA e o RETORNO de uma mesma indisponibilidade passam a sair **os dois**
+   no chat (fila de avisos com direcao e instante por evento, `include/tg_event_queue.h`; antes o par se
+   cancelava quando a rede voltava); os retries da notificacao e o poll do Telegram saltam ao teto de
+   60 s em "falha lenta" (DNS/rota mortos), em vez de insistir a cada 3/6/12/24 s e cegar o loop por 14 s
+   a cada tentativa.
 5. **Anexe o arquivo** `dist\MoniDG.bin` - o nome do anexo tem que ser **exatamente `MoniDG.bin`**.
 6. Marque **Set as the latest release**. **Nao** deixe como *draft* nem marque *pre-release* (o firmware
    ignora os dois).
@@ -57,15 +58,15 @@ $r = Invoke-RestMethod 'https://api.github.com/repos/jbacampos/MoniDG_ESP32/rele
 $r.assets | ForEach-Object { "$($_.name) = $($_.size) B" }
 ```
 
-**Esperado**: `tag=v1.7.3 draft=False prerelease=False` e `MoniDG.bin = 1065072 B`.
+**Esperado**: `tag=v1.7.4 draft=False prerelease=False` e `MoniDG.bin = 1066112 B`.
 
 > Opcional e recomendado: **apague o asset da v1.7.1** (ou a release inteira). Aquela imagem nao tem a
 > correcao do `Accept` e, se for instalada, deixa o aparelho sem conseguir baixar atualizacoes futuras.
 
 **Teste no aparelho**: mande `/ota` no chat.
 
-**Esperado**: `MoniDG já está atualizado.` / `Versão: 1.7.3` - **sem** reiniciar (a placa ja esta na
-1.7.3). Se aparecer "Nova versao disponivel", a tag publicada esta a frente da versao gravada: regrave
+**Esperado**: `MoniDG já está atualizado.` / `Versão: 1.7.4` - **sem** reiniciar (a placa ja esta na
+1.7.4). Se aparecer "Nova versao disponivel", a tag publicada esta a frente da versao gravada: regrave
 `dist\MoniDG.bin` por USB e repita.
 
 ## Fase 2 - Fechar o ensaio de 2 h e extrair as metricas (5 min)
@@ -142,10 +143,15 @@ internet nao.
 - o **poll do Telegram** também espaça (correção F6): aparece **`TG POLL: falha lenta (...ms; DNS/rota);
   proximo poll em 60000ms`** a cada ~74 s (14 s de chamada + 60 s de espera) em vez de tentar a cada 20 s e
   cegar o loop por 14 s em cada tentativa;
+- os **retries da notificação** também saltam ao teto (correção F15): `TG: retry fase=del_old tentativa=N
+  em=60000ms ... (falha lenta; DNS/rota)` em vez da curva 3/6/12/24 s - antes, uma FALTA durante a queda
+  levava **121 s** para sair e cada retry cegava o loop por 14 s;
+- **FALTA e RETORNO os dois no chat** (correção F11): se a energia cair e voltar inteira durante a
+  indisponibilidade, ao reconectar saem as **duas** mensagens, cada uma com o instante original do seu
+  evento (`TG estado` mostra `redePend=`/`segundo=1` enquanto o par está na fila);
 - nenhum reinicio (`banners de boot no log` = 0);
 - `pending.bin` crescendo durante a queda (telemetria enfileirada);
-- depois de religar: reconexao, drenagem da fila (`pending.bin=0 reg`) e nenhuma perda (`gaps=0`);
-- o aviso de FALTA/RETORNO atrasado, se houver, sai **uma vez** ao voltar (nao duplica).
+- depois de religar: reconexao, drenagem da fila (`pending.bin=0 reg`) e nenhuma perda (`gaps=0`).
 
 **Anotar**: hora da queda, hora da volta, tempo ate reconectar, `gaps` final.
 
@@ -186,9 +192,9 @@ Com a captura aberta (`.\tools\captura_serial.ps1 -Seconds 900 -Out "$env:TEMP\c
 
 | Acao | Esperado |
 |---|---|
-| `/s` no chat | mensagem com `Versao: 1.7.3`, `Hora`, `Estado: rede=.. alim=.. offgrid=.. gerador=..` |
+| `/s` no chat | mensagem com `Versao: 1.7.4`, `Hora`, `Estado: rede=.. alim=.. offgrid=.. gerador=..` |
 | `/reboot` no chat | aviso "Comando /reboot recebido", reinicia **uma vez** e nao repete o comando |
-| `/ota` no chat | `MoniDG já está atualizado. Versão: 1.7.3`, sem reiniciar |
+| `/ota` no chat | `MoniDG já está atualizado. Versão: 1.7.4`, sem reiniciar |
 | Jumper GPIO25 -> 3V3 por **10 s** e soltar | **nada** no Telegram (carencia de 15 s) e nenhum LED de FALTA |
 | Jumper GPIO25 -> 3V3 por **40 s** | aviso **FALTA** com o **instante do inicio** (nao o do fim) e sticker de falta |
 | Soltar o jumper | aviso **RETORNO** e linha visual de LEDs; `TG estado` mostra `fallSticker`/`retSticker` novos |
@@ -227,6 +233,8 @@ Com a captura aberta (`.\tools\captura_serial.ps1 -Seconds 900 -Out "$env:TEMP\c
 | fila | `pending.bin=` / `gaps=` |
 | bloqueio do loop | `amostragem atrasada` / `maior intervalo entre amostras` |
 | poll do Telegram | `TG POLL: falha lenta` (só na 1.7.3+) |
+| retry da notificacao | `TG: retry ... (falha lenta; DNS/rota)` (só na 1.7.4+) |
+| fila de avisos FALTA/RETORNO | `TG estado: ... redePend=` / `segundo=` / `TG: proximo aviso na fila` |
 | pior heap | `minfree=` / `\| min ` |
 | comandos | `Comando /s recebido` / `/reboot` / `/ota` |
 
@@ -234,7 +242,7 @@ Com a captura aberta (`.\tools\captura_serial.ps1 -Seconds 900 -Out "$env:TEMP\c
 
 | Situacao | Reversao |
 |---|---|
-| Gravou um build de teste e quer o oficial | `pio run -t upload` (o firmware do repo, 1.7.3) |
+| Gravou um build de teste e quer o oficial | `pio run -t upload` (o firmware do repo, 1.7.4) |
 | Alterou `include\secrets.h` | `Copy-Item include\secrets.h.bak include\secrets.h` (faca o `.bak` antes) |
 | Quer conferir o que mudou | `git status` / `git diff` |
 | Liberar a porta serial | fechar a janela da captura, ou `Stop-Process -Id <pid>` |
@@ -244,11 +252,12 @@ Com a captura aberta (`.\tools\captura_serial.ps1 -Seconds 900 -Out "$env:TEMP\c
 
 | Data | Fase | Resultado | Observacoes |
 |---|---|---|---|
-| 09/12 | 1 - release v1.7.3 publicada | **PENDENTE** | asset `dist\MoniDG.bin` = 1.065.072 B, tag `v1.7.3` |
+| 09/12 | 1 - release **v1.7.3** publicada | OK | asset `1.065.072 B`; `/ota` instalou (placa em `app1` com o MD5 do asset) |
 | 08/12 | 2 - ensaio 2 h | OK | `soak_e13.txt`: 0 reinicios, 332 avisos de atraso, 316 `ok=1` / 3 falhas, `gaps=0` |
-| 09/12 08:24-08:39 | 3 - sem internet | OK | TB salta ao teto (60 s); pior bloqueio **28,1 s** (poll do Telegram, achado F6); recuperou sozinho em 2,8 s, sem reboot, `gaps=0` |
+| 09/12 08:24-08:39 e 10:32-10:40 | 3 - sem internet | OK | TB e poll do Telegram saltam ao teto (60 s; F6 provado: `TG POLL: falha lenta` a cada 74 s), recuperou sozinho, `gaps=0`; achados F15/F11 corrigidos na 1.7.4 (reexecutar para confirmar) |
 | 09/12 09:17-10:08 | 4 - sem Wi-Fi | OK | 4 quedas (0,2 / 199,8 / 101,9 / 52,9 s), `NO_SSID_AVAIL`, reconexao automatica, fila 0 -> 9 registros e drenada, `gaps=0` |
-| | 5 - queda de energia | **PENDENTE** | |
+| 09/12 10:57-11:01 | 5 - queda de energia | OK | boot #38 `boot_reason=1`, estado/fila preservados, aviso `id=1001`, NTP + historico convertidos, LEDs `id=1002`, `gaps=0` |
 | 09/12 08:57-09:04 | 6 - comandos/entradas | OK | `/s` (933, 947), `/reboot` (boot #30), `/ota` (ja atualizado), carencia de 15 s descartando a queda transitoria, FALTA/RETORNO com stickers 940/941/943/944 |
+| 09/12 | 1 - release **v1.7.4** publicada | **PENDENTE** | asset `dist\MoniDG.bin` = 1.066.112 B, tag `v1.7.4` |
 
 
