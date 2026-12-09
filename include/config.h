@@ -170,8 +170,9 @@ constexpr uint32_t TELEGRAM_POLL_MS = 2000;
 
 // Comandos administrativos (/reboot, /ota, /s) nao precisam de resposta rapida: getUpdates() e
 // consultado no maximo uma vez a cada TELEGRAM_GETUPDATES_INTERVAL_MS, contado do FIM da chamada
-// anterior.
-constexpr uint32_t TELEGRAM_GETUPDATES_INTERVAL_MS = 20000UL;
+// anterior. A constante, o teto e a politica de espacamento (falha rapida x falha lenta) vivem em
+// include/tg_poll_backoff.h, para serem cobertas pelo harness host.
+#include "tg_poll_backoff.h"
 
 constexpr uint32_t TELEGRAM_CONNECT_TIMEOUT_MS = 1500;
 

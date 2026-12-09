@@ -2,6 +2,8 @@
 
 #include <Arduino.h>
 
+#include "tg_poll_backoff.h"
+
 class Telegram {
 public:
    // Verdict of deleteMessage(). The caller MUST tell "the message is gone" apart from
@@ -82,6 +84,11 @@ public:
 
 private:
    uint32_t lastPoll_ = 0;
+
+   // Espacamento corrente ate o proximo poll de comandos (achado F6): TELEGRAM_GETUPDATES_INTERVAL_MS no
+   // regime normal e ate TG_POLL_MAX_MS enquanto o poll falha - falha rapida dobra, falha lenta (DNS/rota
+   // mortos, ~14 s por tentativa) salta ao teto. RAM only, como o resto do estado do poll.
+   uint32_t pollDelayMs_ = TELEGRAM_GETUPDATES_INTERVAL_MS;
    int32_t updateOffset_ = 0;
    bool firstPoll_ = true;
 

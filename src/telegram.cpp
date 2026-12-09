@@ -459,6 +459,7 @@ namespace {
 
 bool Telegram::begin(int32_t restoredUpdateOffset) {
    lastPoll_ = 0;
+   pollDelayMs_ = TELEGRAM_GETUPDATES_INTERVAL_MS;
    updateOffset_ = restoredUpdateOffset;
    // With a restored offset there is no stale backlog to skip: the first poll must ask
    // for offset = updateOffset_. Otherwise Telegram returns the last update (the very
@@ -1109,12 +1110,16 @@ void Telegram::update(uint32_t now) {
       return;
    }
 
-   // Polled at most once every TELEGRAM_GETUPDATES_INTERVAL_MS, counted from the END
-   // of the previous getUpdates(). millis() is read here instead of using the caller's
-   // `now`: that value is sampled at the top of the main loop and may already be
-   // seconds old, which would let the next poll start before the interval really
-   // elapsed. The unsigned subtraction is wrap-safe.
-   if (static_cast<uint32_t>(millis() - lastPoll_) < TELEGRAM_GETUPDATES_INTERVAL_MS) {
+   // Polled at most once every pollDelayMs_, counted from the END of the previous getUpdates().
+   // millis() is read here instead of using the caller's `now`: that value is sampled at the top of the
+   // main loop and may already be seconds old, which would let the next poll start before the interval
+   // really elapsed. The unsigned subtraction is wrap-safe.
+   //
+   // pollDelayMs_ is not fixed: nextTelegramPollDelay() (include/tg_poll_backoff.h) keeps it at
+   // TELEGRAM_GETUPDATES_INTERVAL_MS in the normal regime and opens it up to TG_POLL_MAX_MS while the
+   // poll fails. Without that, with the Wi-Fi up and the DNS dead, every attempt spends ~14 s inside
+   // hostByName() and the acquisition stayed blind in ~56 % of the outage (measured 09/12/2026).
+   if (static_cast<uint32_t>(millis() - lastPoll_) < pollDelayMs_) {
       return;
    }
 
@@ -1138,7 +1143,11 @@ void Telegram::update(uint32_t now) {
    Serial.printf("[%lu] TG UPD REQUEST offset=%ld first=%d\n", static_cast<unsigned long>(millis()),
                  static_cast<long>(firstPoll_ ? -1 : updateOffset_), firstPoll_ ? 1 : 0);
 
+   const uint32_t pollStartedMs = millis();
+
    const bool framed = request("getUpdates", query, response, false);
+
+   const uint32_t pollDurationMs = static_cast<uint32_t>(millis() - pollStartedMs);
 
    // Diagnostic-only: body size and transport framing of the reply (the exact values under watch).
    Serial.printf("[%lu] TG UPD RESPONSE bytes=%u framed=%d\n", static_cast<unsigned long>(millis()), static_cast<unsigned>(response.length()),
@@ -1147,6 +1156,16 @@ void Telegram::update(uint32_t now) {
    if (framed) {
       processUpdates(response);
       firstPoll_ = false;
+   }
+
+   // Spacing policy (achado F6): a poll that spent seconds in the call is a dead DNS/route, so the next
+   // attempt jumps to the cap instead of retrying every 20 s and blinding the acquisition for ~14 s each
+   // time. A success returns to the base interval.
+   pollDelayMs_ = nextTelegramPollDelay(framed, pollDurationMs, pollDelayMs_);
+
+   if (!framed && pollDurationMs >= TG_POLL_SLOW_FAIL_MS) {
+      Serial.printf("[%lu] TG POLL: falha lenta (%lums; DNS/rota); proximo poll em %lums\n", static_cast<unsigned long>(millis()),
+                    static_cast<unsigned long>(pollDurationMs), static_cast<unsigned long>(pollDelayMs_));
    }
 
    // Stamped after the call returned, so the interval is measured end -> next start.

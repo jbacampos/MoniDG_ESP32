@@ -33,6 +33,7 @@
 #include "sticker_maint.h"
 #include "tg_commands.h"
 #include "tg_maint.h"
+#include "tg_poll_backoff.h"
 #include "tg_random.h"
 #include "types.h"
 
@@ -593,6 +594,34 @@ void testMqttBackoff() {
    // Limite exato: 4.999 ms ainda e' falha rapida; 5.000 ms ja e' lenta.
    EXPECT(nextMqttReconnectDelay(false, MQTT_SLOW_FAIL_MS - 1, 20000) == 40000);
    EXPECT(nextMqttReconnectDelay(false, MQTT_SLOW_FAIL_MS, 20000) == MQTT_RECONNECT_MAX_MS);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Etapa 13 (achado F6): espacamento do poll do Telegram. Com o Wi-Fi de pe e o DNS morto cada
+// getUpdates custou ~14,0 s e o loop ficou cego em ~56 % da janela (pior intervalo 28.118 ms). A
+// falha LENTA salta ao teto, como no MQTT; a rapida dobra 20 -> 40 -> 60 s.
+// ---------------------------------------------------------------------------------------------
+void testTelegramPollBackoff() {
+   // Sucesso: volta ao intervalo base, qualquer que seja o espacamento corrente.
+   EXPECT(nextTelegramPollDelay(true, 2400, TG_POLL_MAX_MS) == TELEGRAM_GETUPDATES_INTERVAL_MS);
+   EXPECT(nextTelegramPollDelay(true, 14040, 40000) == TELEGRAM_GETUPDATES_INTERVAL_MS);
+
+   // Falha LENTA (DNS/rota mortos): salta direto ao teto.
+   EXPECT(nextTelegramPollDelay(false, TG_POLL_SLOW_FAIL_MS, TELEGRAM_GETUPDATES_INTERVAL_MS) == TG_POLL_MAX_MS);
+   EXPECT(nextTelegramPollDelay(false, 14040, TELEGRAM_GETUPDATES_INTERVAL_MS) == TG_POLL_MAX_MS);
+   EXPECT(nextTelegramPollDelay(false, 9703, 40000) == TG_POLL_MAX_MS);
+
+   // Falha rapida (CONNECT_FAIL de ~2 s): dobra 20 -> 40 -> 60 s e fica no teto.
+   EXPECT(nextTelegramPollDelay(false, 2025, TELEGRAM_GETUPDATES_INTERVAL_MS) == 40000);
+   EXPECT(nextTelegramPollDelay(false, 2025, 40000) == TG_POLL_MAX_MS);
+   EXPECT(nextTelegramPollDelay(false, 2025, TG_POLL_MAX_MS) == TG_POLL_MAX_MS);
+
+   // Limite exato: 4.999 ms ainda e' falha rapida; 5.000 ms ja e' lenta.
+   EXPECT(nextTelegramPollDelay(false, TG_POLL_SLOW_FAIL_MS - 1, TELEGRAM_GETUPDATES_INTERVAL_MS) == 40000);
+   EXPECT(nextTelegramPollDelay(false, TG_POLL_SLOW_FAIL_MS, TELEGRAM_GETUPDATES_INTERVAL_MS) == TG_POLL_MAX_MS);
+
+   // Estado nao inicializado (0) nunca encolhe o intervalo abaixo da base.
+   EXPECT(nextTelegramPollDelay(false, 1000, 0) == 40000);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1407,6 +1436,7 @@ int main() {
    testTgRotation();
    testOtaVersion();
    testMqttBackoff();
+   testTelegramPollBackoff();
    testContradictions();
    testVisualQueue();
    testVisualSendDecision();
