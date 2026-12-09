@@ -997,6 +997,13 @@ void testVisualQueue() {
 void testVisualSendDecision() {
    EXPECT(visualNextSend(false) == VisualSendKind::RealChange); // queue non-empty
    EXPECT(visualNextSend(true) == VisualSendKind::None);        // queue empty
+
+   // Snapshot RETRO-DATADO (o da FALTA, confirmado depois da carencia): entra se ja houver transicao mais
+   // nova esperando (ordem cronologica) e e' DESCARTADO quando a fila esta vazia, porque o chat ja reflete
+   // o estado atual e publicar um estado passado faria o espelho regredir (09/12/2026 11:39).
+   EXPECT(visualBackDatedAccepted(false, true));
+   EXPECT(!visualBackDatedAccepted(true, true));
+   EXPECT(visualBackDatedAccepted(true, false)); // nenhuma linha enviada ainda: e' o que existe
 }
 
 // ---------------------------------------------------------------------------------------------

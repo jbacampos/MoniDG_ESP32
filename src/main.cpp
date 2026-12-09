@@ -1246,8 +1246,18 @@ void enqueueVisual(const PowerState &s) {
 // Queues a BACK-DATED snapshot (the FALTA snapshot, whose instant precedes what is already queued) at
 // the FRONT, keeping the chronological order and, therefore, the CURRENT state as the LAST line sent.
 // The same suppression of a duplicate of the last line sent applies when nothing else is pending.
+//
+// Uma fila VAZIA significa que o chat ja publica o estado mais recente: nesse caso o snapshot
+// retro-datado e' descartado (visualBackDatedAccepted), porque envia-lo faria o espelho REGREDIR para um
+// estado passado - foi o que aconteceu em 09/12/2026 11:39.
 void enqueueVisualFront(const PowerState &s) {
    if (persisted.visualQueue.empty() && visualStateKnown && samePowerState(s, lastVisualState)) {
+      return;
+   }
+
+   if (!visualBackDatedAccepted(persisted.visualQueue.empty(), visualStateKnown)) {
+      Serial.printf("[%lu] TG: snapshot da queda descartado (fila vazia; o chat ja mostra o estado atual)\n",
+                    static_cast<unsigned long>(millis()));
       return;
    }
 

@@ -19,3 +19,17 @@ enum class VisualSendKind : uint8_t {
 inline VisualSendKind visualNextSend(bool queueEmpty) {
    return queueEmpty ? VisualSendKind::None : VisualSendKind::RealChange;
 }
+
+// O snapshot da FALTA e' RETRO-DATADO: ele descreve o instante da queda, mas so' e' confirmado depois da
+// carencia (REDE_FAIL_GRACE_MS). Quando a fila ja tem transicoes mais novas esperando, ele entra no
+// INICIO (ordem cronologica, e a ultima linha continua sendo o estado atual).
+//
+// Com a fila VAZIA, porem, o chat ja reflete o estado mais recente e publicar um estado passado faria o
+// espelho REGREDIR - medido em 09/12/2026 11:39: "rede disponivel" e "alimentacao pela rede" cairam
+// juntas (snapshot = tudo apagado), o offgrid foi ligado em seguida e, 15 s depois, o snapshot da queda
+// substituiu a linha correta no chat. A API devolve false nesse caso: o snapshot e' HISTORIA
+// (ThingsBoard), nao espelho de estado. Sem nenhuma linha enviada ainda (`visualStateKnown` false) ele
+// continua sendo a melhor informacao disponivel.
+inline bool visualBackDatedAccepted(bool queueEmpty, bool visualStateKnown) {
+   return !queueEmpty || !visualStateKnown;
+}
