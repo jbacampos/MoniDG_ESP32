@@ -51,6 +51,7 @@
 #endif
 
 #ifdef HAVE_TG_UPDATES_TESTS
+#include "tg_offset_skip.h"
 #include "tg_updates.h"
 #endif
 
@@ -1818,6 +1819,85 @@ void testGetUpdatesParsing() {
       EXPECT(v[0].updateId == 3000000000LL);
    }
 }
+// ---------------------------------------------------------------------------------------------
+// Achado F26: contingencia do getUpdates() quando o lote NAO cabe no documento de parse. Sem ela o
+// offset nao avanca, o mesmo lote volta em todo poll e /s, /reboot, /ota e /help ficam inalcancaveis
+// ate' o Telegram expirar o update (~24 h). A contingencia rele o corpo com um filtro minimo (apenas
+// result[i].update_id) e devolve o maior id do lote.
+// ---------------------------------------------------------------------------------------------
+void testOffsetSkipContingency() {
+   // Lote de 5 mensagens com texto longo: o documento COMPLETO nao comporta (o "poison pill").
+   char longText[220];
+   memset(longText, 'x', sizeof(longText) - 1);
+   longText[sizeof(longText) - 1] = '\0';
+
+   char json[4096] = "{\"ok\":true,\"result\":[";
+   size_t used = strlen(json);
+
+   for (int i = 0; i < 5; ++i) {
+      char item[320];
+      const int written = snprintf(item, sizeof(item),
+                                   "%s{\"update_id\":%d,\"message\":{\"text\":\"%s\",\"chat\":{\"id\":-1001234567890}}}", (i > 0) ? "," : "",
+                                   600 + i, longText);
+
+      EXPECT(written > 0 && static_cast<size_t>(written) < sizeof(item));
+
+      if (used + static_cast<size_t>(written) + 3 > sizeof(json)) {
+         break;
+      }
+
+      memcpy(json + used, item, static_cast<size_t>(written));
+      used += static_cast<size_t>(written);
+      json[used] = '\0';
+   }
+
+   strcat(json, "]}");
+
+   // 1) Documento COMPLETO: ou transborda (textos descartados, comandos perdidos em silencio) ou falha
+   //    por memoria - os dois casos deixariam o lote preso se o offset nao avancasse.
+   {
+      bool ov = false;
+      UpdView v[8];
+      const uint32_t n = parseUpdates(json, v, 8, ov);
+      EXPECT(ov || n == 0xFFFFFFFFu);
+   }
+
+   // 2) Contingencia: filtro minimo, avanco alem do lote (maior id + 1).
+   {
+      StaticJsonDocument<TG_OFFSET_SKIP_FILTER_CAPACITY> filter;
+      buildOffsetOnlyFilter(filter.to<JsonObject>());
+
+      DynamicJsonDocument doc(TG_OFFSET_SKIP_DOC_CAPACITY);
+      EXPECT(deserializeJson(doc, json, DeserializationOption::Filter(filter)) == DeserializationError::Ok);
+      EXPECT(maxUpdateOffset(doc["result"].as<JsonArray>()) == 605);
+   }
+
+   // 3) Ids fora de ordem: vale o MAIOR (o offset e' monotonico, nunca volta).
+   {
+      StaticJsonDocument<TG_OFFSET_SKIP_FILTER_CAPACITY> filter;
+      buildOffsetOnlyFilter(filter.to<JsonObject>());
+
+      DynamicJsonDocument doc(TG_OFFSET_SKIP_DOC_CAPACITY);
+      const char *unordered = "{\"ok\":true,\"result\":[{\"update_id\":710},{\"update_id\":703},{\"update_id\":709}]}";
+      EXPECT(deserializeJson(doc, unordered, DeserializationOption::Filter(filter)) == DeserializationError::Ok);
+      EXPECT(maxUpdateOffset(doc["result"].as<JsonArray>()) == 711);
+   }
+
+   // 4) Ids inutilizaveis nao movem o offset: zero, acima da faixa int32 (o offset persistido e' int32_t)
+   //    e lote vazio. O chamador entao MANTEM o offset em vez de gravar um numero invalido.
+   {
+      StaticJsonDocument<TG_OFFSET_SKIP_FILTER_CAPACITY> filter;
+      buildOffsetOnlyFilter(filter.to<JsonObject>());
+
+      DynamicJsonDocument doc(TG_OFFSET_SKIP_DOC_CAPACITY);
+      const char *useless = "{\"ok\":true,\"result\":[{\"update_id\":0},{\"update_id\":3000000000}]}";
+      EXPECT(deserializeJson(doc, useless, DeserializationOption::Filter(filter)) == DeserializationError::Ok);
+      EXPECT(maxUpdateOffset(doc["result"].as<JsonArray>()) == 0);
+
+      JsonArray none;
+      EXPECT(maxUpdateOffset(none) == 0);
+   }
+}
 #endif
 
 } // namespace
@@ -1859,6 +1939,7 @@ int main() {
 
 #ifdef HAVE_TG_UPDATES_TESTS
    testGetUpdatesParsing();
+   testOffsetSkipContingency();
 #endif
 
    printf("\n%d verificacoes, %d falha(s)\n", checks, failures);

@@ -121,7 +121,7 @@ bool Telemetry::publishEvent(const PendingRecord &record) {
    return publish(TB_TELEMETRY_TOPIC, payloadBuffer);
 }
 
-void Telemetry::publishHeartbeat(uint32_t now, uint32_t lastAliveEpoch) {
+void Telemetry::publishHeartbeat(uint32_t now, uint32_t lastAliveEpoch, uint32_t uptimeSeconds) {
    if ((now - lastHeartbeat_) < TB_HEARTBEAT_MS) {
       return;
    }
@@ -132,8 +132,8 @@ void Telemetry::publishHeartbeat(uint32_t now, uint32_t lastAliveEpoch) {
       return;
    }
 
-   snprintf(payloadBuffer, sizeof(payloadBuffer), "{\"%s\":%lu,\"%s\":%lu,\"%s\":%d}", KEY_LAST_ALIVE, static_cast<unsigned long>(lastAliveEpoch), KEY_UPTIME,
-            static_cast<unsigned long>(now / 1000UL), KEY_WIFI_RSSI, static_cast<int>(WiFi.RSSI()));
+   snprintf(payloadBuffer, sizeof(payloadBuffer), "{\"%s\":%lu,\"%s\":%lu,\"%s\":%d}", KEY_LAST_ALIVE, static_cast<unsigned long>(lastAliveEpoch),
+            KEY_UPTIME, static_cast<unsigned long>(uptimeSeconds), KEY_WIFI_RSSI, static_cast<int>(WiFi.RSSI()));
 
    publish(TB_ATTRIBUTES_TOPIC, payloadBuffer);
 }

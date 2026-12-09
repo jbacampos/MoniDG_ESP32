@@ -418,3 +418,27 @@ ilegível (por exemplo, partição cheia) - devem **recusar** e continuar operan
 (c) trocar `TEST_MODE` com uma carência aberta - o chat/ThingsBoard do destino novo não pode receber a
 FALTA do ambiente anterior e a primeira linha visual deve aparecer.
 
+## 14. Revisão estática de dez/2026 - lote 3 (relógio de longo prazo, `getUpdates` e primeiro poll)
+
+Terceiro lote: o que só aparece depois de **semanas de uptime** ou quando o **poll de comandos** encontra um
+lote que não cabe. Layout persistido e contrato de telemetria inalterados (as chaves publicadas são as
+mesmas; `uptime_s` passou a ter uma fonte monotônica).
+
+| # | Achado | Como ficou |
+|---|---|---|
+| F26 | **Lote que não cabe no documento travava todos os comandos.** O `DynamicJsonDocument` do `getUpdates()` é dimensionado para 5 itens com texto de 48 B (`tg_updates.h`). Se o lote não couber (mensagem longa no grupo ou falha de alocação com heap fragmentado), `deserializeJson()` falha **sem avançar o offset**: o mesmo lote volta em todo poll e `/s`, `/reboot`, `/ota` e `/help` ficam inalcançáveis até o Telegram expirar o update (~24 h). Um lote fora de ordem também podia **regredir** o cursor | (a) `include/tg_offset_skip.h` (**novo**, puro e testado no host): filtro mínimo (`result[i].update_id`) e `maxUpdateOffset()`, que devolve o maior `id + 1` ignorando ids ≤ 0 e > INT32_MAX−1; (b) `Telegram::skipUnparseableBatch()` relê o **mesmo** corpo com esse filtro, avança o offset além do lote e registra `TG UPD SKIP: lote descartado ...; comandos do lote perdidos`; (c) o offset ficou **monotônico** no laço normal (`id > 0 && id < INT32_MAX && id + 1 > offset`) |
+| F27 | **O primeiro poll desistia da proteção cedo demais.** Bastava a resposta estar *enquadrada* para `firstPoll_ = false`; como `processUpdates()` podia falhar depois (JSON inválido, `ok=false`), o poll seguinte pedia `offset=0` e reentregava o backlog antigo | `processUpdates()` devolve `bool` (lote realmente consumido: parse `ok=true`, ou contingência que avançou o offset) e só então `firstPoll_` é encerrado. `Telegram` (header adaptado, não é mais cópia byte a byte) ganhou o método privado da contingência |
+| F28 | **O relógio Epoch retrocedia a cada 49,7 dias e ignorava o SNTP.** `TimeSource::now()` derivava o instante de `epochAtSync_ + (millis() - millisAtSync_)`: no estouro de `millis()` (uint32) o epoch publicado **voltava ~49,7 dias**, levando junto a carência da queda, as janelas de 36/48 h dos stickers e a ordem do histórico; e como a referência era fixada uma única vez, a deriva do cristal (20-100 ppm) se acumulava. No diagnóstico, `uptime_s` (heartbeat) e o checkpoint em NVS também zeravam no mesmo prazo | `now()` passou a ler o **relógio do sistema** (`gettimeofday`, que o SNTP do ESP-IDF mantém e corrige), preservando a fração de milissegundo em `tv_usec`; se `gettimeofday` falhar, cai na referência do primeiro sync. O uptime de diagnóstico (`uptime_s` do heartbeat e o `Rodou ...` da NVS) passou a vir de `esp_timer_get_time()`, um contador de 64 bits que só reinicia em reset real |
+
+| Item | Valor |
+|---|---|
+| Harness | `testOffsetSkipContingency()` (novo, 13 verificações: transbordo do documento completo, contingência com 5 mensagens longas, ids fora de ordem e ids inutilizáveis) - **861 verificações, 0 falhas** |
+| Build | `SUCCESS`, 0 warnings, Flash 1.066.809 B (67,8%), RAM 51.208 B (15,6%) |
+| Persistência | `state.bin` 1244 B e `pending.bin` RDG2 inalterados - sem migração |
+
+**A confirmar em placa**: (a) mandar ao grupo uma mensagem de ~300 caracteres seguida de `/s` - o log deve
+mostrar `TG UPD SKIP` uma vez e o `/s` seguinte já deve funcionar; (b) conferir no ThingsBoard que `uptime_s`
+cresce de forma contínua (sem salto para zero) e que `ts` dos eventos acompanha a hora real após um dia de
+operação; (c) deixar o aparelho ligado por mais de 49 dias (ensaio longo) e confirmar que o epoch publicado
+não retrocede.
+

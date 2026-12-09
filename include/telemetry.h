@@ -18,7 +18,9 @@ public:
    bool publishEvent(const PendingRecord &record);
 
    // Publishes supervision attributes. Self-throttled. lastAliveEpoch may be 0.
-   void publishHeartbeat(uint32_t now, uint32_t lastAliveEpoch);
+   // `uptimeSeconds` vem do contador monotônico de 64 bits (main.cpp), nao de millis(): o valor publicado
+   // como uptime_s nao volta a zero no rollover de ~49,7 dias.
+   void publishHeartbeat(uint32_t now, uint32_t lastAliveEpoch, uint32_t uptimeSeconds);
 
 private:
    bool connectMqtt();

@@ -142,7 +142,17 @@ private:
    // message_id from the Telegram reply (0 when the reply carried no id).
    bool sendMessageInternal(const String &message, int32_t *outId, bool disableNotification);
 
-   void processUpdates(const String &response);
+   // Parses one getUpdates() reply. Returns true only when the batch was really CONSUMED: either the
+   // API object parsed with ok=true (every item was walked and the offset updated), or the contingency
+   // below advanced the offset past a batch that did not fit the document. false means the offset was
+   // left untouched, so the caller must keep the "first poll" protection (achado F27).
+   bool processUpdates(const String &response);
+
+   // Contingencia para um lote que nao coube no documento de parse (achado F26): rele o MESMO corpo com
+   // um filtro minimo (apenas update_id), avanca o offset alem do lote e registra no Serial que os
+   // comandos daquele lote foram perdidos. Sem isso o lote voltaria para sempre e nenhum comando seria
+   // atendido ate' o Telegram expirar o update. true quando o offset avancou.
+   bool skipUnparseableBatch(const String &json);
 
    static String urlEncode(const String &value);
 };

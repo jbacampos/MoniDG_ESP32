@@ -8,6 +8,7 @@
 #include "credentials.h"
 #include "telegram_ca.h"
 #include "tg_commands.h"
+#include "tg_offset_skip.h"
 #include "tg_updates.h"
 
 namespace {
@@ -971,7 +972,7 @@ Telegram::DeleteResult Telegram::deleteMessage(int32_t messageId) {
    return DeleteResult::Failed;
 }
 
-void Telegram::processUpdates(const String &response) {
+bool Telegram::processUpdates(const String &response) {
    // Diagnostic-only: instant this poll started and the offset BEFORE processing, so a frozen
    // offset is visible in a single line.
    const uint32_t diagStart = millis();
@@ -982,7 +983,7 @@ void Telegram::processUpdates(const String &response) {
    if (jsonStart < 0) {
       // Diagnostic-only: the reply carried no Telegram API object at all.
       Serial.printf("[%lu] TG UPD JSON parse=NO_OBJECT bytes=%u\n", static_cast<unsigned long>(millis()), static_cast<unsigned>(response.length()));
-      return;
+      return false;
    }
 
    // Keep ONLY the fields the processing reads (see tg_updates.h). Everything else Telegram sends
@@ -1003,7 +1004,11 @@ void Telegram::processUpdates(const String &response) {
       Serial.printf("[%lu] TG UPD JSON doc_capacity=%u filter_capacity=%u overflow=%d filter_overflow=%d parse=FAIL err=%s\n",
                     static_cast<unsigned long>(millis()), static_cast<unsigned>(doc.capacity()), static_cast<unsigned>(filter.capacity()),
                     doc.overflowed() ? 1 : 0, filterOverflow ? 1 : 0, jsonErr.c_str());
-      return;
+
+      // Achado F26: sem avancar o offset, o MESMO lote voltaria em todo poll e nenhum comando seria
+      // atendido ate' o Telegram expirar o update (~24 h). A contingencia rele o corpo com um filtro
+      // minimo e avanca o offset alem do lote; os comandos desse lote sao perdidos (registrado).
+      return skipUnparseableBatch(response.substring(jsonStart));
    }
 
    // Diagnostic-only: a parse that succeeded but OVERFLOWED the document silently drops values -
@@ -1019,7 +1024,7 @@ void Telegram::processUpdates(const String &response) {
       // A getUpdates() refused by the API (bad token, webhook set) is surfaced the same way,
       // so the caller of the poll can tell it apart from a transport problem.
       noteApiResult(doc["error_code"] | 0, doc["description"] | "", doc["parameters"]["retry_after"] | 0);
-      return;
+      return false;
    }
 
    JsonArray results = doc["result"].as<JsonArray>();
@@ -1034,7 +1039,14 @@ void Telegram::processUpdates(const String &response) {
    bool haveId = false;
 
    for (JsonObject update : results) {
-      updateOffset_ = update["update_id"].as<int32_t>() + 1;
+      // Offset MONOTONICO (achado F26): o offset so' anda para frente. Um item sem update_id (0) ou um
+      // lote entregue fora de ordem nao pode regredir o cursor, o que faria o poll reentregar updates ja
+      // processados. O limite INT32_MAX - 1 evita o estouro de `id + 1` num int32.
+      const int32_t functionalId = update["update_id"] | 0;
+
+      if (functionalId > 0 && functionalId < INT32_MAX && (functionalId + 1) > updateOffset_) {
+         updateOffset_ = functionalId + 1;
+      }
 
       // Diagnostic-only: 64-bit-safe read of the SAME field, so a value the functional int32_t
       // read above would narrow stays visible. Never used to set the offset. fits_int32=0 is
@@ -1132,6 +1144,39 @@ void Telegram::processUpdates(const String &response) {
                  static_cast<unsigned>(commands), static_cast<unsigned>(chatMatch - commands), static_cast<long>(offsetBefore),
                  static_cast<long>(updateOffset_), static_cast<long long>(idMin), static_cast<long long>(idMax),
                  static_cast<unsigned long>(millis() - diagStart));
+
+   // O lote foi consumido: o offset reflete o que ja' foi processado.
+   return true;
+}
+
+bool Telegram::skipUnparseableBatch(const String &json) {
+   StaticJsonDocument<TG_OFFSET_SKIP_FILTER_CAPACITY> filter;
+   buildOffsetOnlyFilter(filter.to<JsonObject>());
+
+   DynamicJsonDocument doc(TG_OFFSET_SKIP_DOC_CAPACITY);
+
+   if (deserializeJson(doc, json, DeserializationOption::Filter(filter))) {
+      // Nem o documento minimo parseou: nada seguro a fazer com o offset (mante-lo e' a unica opcao).
+      Serial.printf("[%lu] TG UPD SKIP: contingencia nao parseou; offset mantido em %ld\n", static_cast<unsigned long>(millis()),
+                    static_cast<long>(updateOffset_));
+      return false;
+   }
+
+   const int32_t next = maxUpdateOffset(doc["result"].as<JsonArray>());
+
+   if (next <= 0 || next <= updateOffset_) {
+      Serial.printf("[%lu] TG UPD SKIP: lote sem update_id aproveitavel; offset mantido em %ld\n", static_cast<unsigned long>(millis()),
+                    static_cast<long>(updateOffset_));
+      return false;
+   }
+
+   // Explicito no log: os comandos DESTE lote nao foram executados (o parse completo falhou). O que se
+   // evita e' o canal ficar surdo ate' o Telegram expirar os updates.
+   Serial.printf("[%lu] TG UPD SKIP: lote descartado (parse completo falhou); offset %ld -> %ld; comandos do lote perdidos\n",
+                 static_cast<unsigned long>(millis()), static_cast<long>(updateOffset_), static_cast<long>(next));
+
+   updateOffset_ = next;
+   return true;
 }
 
 void Telegram::update(uint32_t now) {
@@ -1183,8 +1228,12 @@ void Telegram::update(uint32_t now) {
                  framed ? 1 : 0);
 
    if (framed) {
-      processUpdates(response);
-      firstPoll_ = false;
+      // So' encerra a protecao do primeiro poll quando o lote foi REALMENTE consumido (achado F27): uma
+      // resposta enquadrada mas com JSON invalido (ou ok=false) deixava firstPoll_ = false e o poll
+      // seguinte pedia offset=0, reentregando o backlog antigo.
+      if (processUpdates(response)) {
+         firstPoll_ = false;
+      }
    }
 
    // Spacing policy (achado F6): a poll that spent seconds in DNS/handshake is a dead DNS/route, so the

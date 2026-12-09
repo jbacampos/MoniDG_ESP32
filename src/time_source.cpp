@@ -1,5 +1,6 @@
 #include "time_source.h"
 
+#include <sys/time.h>
 #include <time.h>
 
 #include "config.h"
@@ -32,15 +33,30 @@ bool TimeSource::update() {
 Timestamp TimeSource::now() const {
    Timestamp ts;
 
-   if (synced_) {
-      // Keep the millisecond fraction: several ATS transitions fit inside one second and each
-      // must reach ThingsBoard with its own ts (see Timestamp in types.h).
-      setEpochTimestampFromInstant(ts, epochAtSync_, millisAtSync_, millis());
-   } else {
+   if (!synced_) {
       ts.kind = TsKind::SessionMillis;
       ts.value = millis();
+      return ts;
    }
 
+   // Le o RELOGIO DO SISTEMA, que o SNTP do ESP-IDF mantem e corrige periodicamente. Duas razoes:
+   //   1. a conta `epochAtSync_ + (millis() - millisAtSync_)` RETROCEDE ~49,7 dias quando millis()
+   //      estoura (uint32), corrompendo o epoch publicado, a carencia de queda e as janelas de 36/48 h;
+   //   2. ela ignora as ressincronizacoes do SNTP, entao a deriva do cristal (20-100 ppm) se acumula
+   //      enquanto o aparelho fica ligado.
+   // A fracao de milissegundo continua vindo do relogio (tv_usec), que e' o que mantem eventos do ATS
+   // dentro do mesmo segundo com instantes distintos.
+   timeval tv{};
+
+   if (gettimeofday(&tv, nullptr) == 0) {
+      ts.kind = TsKind::Epoch;
+      ts.value = static_cast<uint32_t>(tv.tv_sec);
+      ts.subsecond = static_cast<uint16_t>(tv.tv_usec / 1000);
+      return ts;
+   }
+
+   // Fallback (gettimeofday recusou): a referencia do primeiro sync continua valendo.
+   setEpochTimestampFromInstant(ts, epochAtSync_, millisAtSync_, millis());
    return ts;
 }
 

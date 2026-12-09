@@ -3,6 +3,7 @@
 #include <esp_arduino_version.h>
 #include <esp_ota_ops.h>
 #include <esp_system.h>
+#include <esp_timer.h>
 #include <stdio.h>
 #include <sys/time.h>
 
@@ -336,6 +337,16 @@ void printWifi(const char *tag) {
 void printPower(const char *tag, const PowerState &state) {
    Serial.printf("[%lu] %s: rede=%d alim_rede=%d offgrid=%d gerador=%d\n", static_cast<unsigned long>(millis()), tag, state.redeDisponivel ? 1 : 0,
                  state.alimentacaoRede ? 1 : 0, state.alimentacaoOffgrid ? 1 : 0, state.alimentacaoGerador ? 1 : 0);
+}
+
+// Uptime real, em segundos, do contador MONOTONICO de 64 bits do ESP.
+//
+// millis() volta a zero em ~49,7 dias e os valores de diagnostico publicados (uptime_s no heartbeat do
+// ThingsBoard e o checkpoint em NVS que alimenta o "Rodou ..." do aviso de boot) nao devem seguir esse
+// rollover: um uptime que "volta" sugere reboot e falseia a leitura da saude do aparelho. O contador de
+// 64 bits do esp_timer so' e' reiniciado num reset de verdade.
+uint32_t uptimeSeconds() {
+   return static_cast<uint32_t>(esp_timer_get_time() / 1000000ULL);
 }
 
 // -----------------------------------------------------------------------------
@@ -2012,7 +2023,7 @@ void loop() {
    publishPendingTb();
 
    const uint32_t aliveEpoch = timeSource.synced() ? timeSource.now().value : 0;
-   telemetry.publishHeartbeat(now, aliveEpoch);
+   telemetry.publishHeartbeat(now, aliveEpoch, uptimeSeconds());
    updateAlive(now);
 
    // Etapa 10: command polling. Non-blocking and internally rate-limited; it is the LAST thing in the
@@ -2035,7 +2046,7 @@ void loop() {
    // "Rodou ..." figure of the NEXT boot notice and the boot counter of /s.
    if (static_cast<uint32_t>(now - lastBootCheckpoint) >= BOOT_RECORD_CHECKPOINT_MS) {
       lastBootCheckpoint = now;
-      boot_record::checkpoint(now / 1000UL, ESP.getFreeHeap(), ESP.getMinFreeHeap(), static_cast<int16_t>(wifi.rssi()));
+      boot_record::checkpoint(uptimeSeconds(), ESP.getFreeHeap(), ESP.getMinFreeHeap(), static_cast<int16_t>(wifi.rssi()));
    }
 
    if (static_cast<uint32_t>(now - lastDiag) >= STORAGE_DIAG_MS) {
