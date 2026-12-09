@@ -50,16 +50,37 @@ Convencoes desta lista:
 | `/s` e `/reboot` | comandos reais no chat de teste | **PROVADO** |
 | `/ota` | 1.6.1 -> 1.7.0 (Telegram) e 1.7.0 -> 1.7.1 (GitHub) | **PROVADO** |
 
-## 5. Ensaio prolongado
+## 5. Ensaio prolongado - **PROVADO** (2026-12-08, 19:10:47 -> 21:10:47)
+
+Log: `%TEMP%\soak_e13.txt` (6.268 linhas). Saida de `tools\analisa_ensaio.ps1`:
+
+```text
+linhas                           6268
+duracao observada (h)            2
+banners de boot no log           0
+amostragem atrasada (avisos)     332
+maior intervalo do loop (ms)     9469
+fila com gaps (!=0)              0
+erros de VFS/FS                  0
+MQTT conectado                   0
+MQTT falhas/reconexoes           0
+Telegram getUpdates ok=1         316
+Telegram getUpdates ok=0         3
+heap minimo visto (bytes)        108424
+watchdog/panic                   0
+```
 
 | Item | Meta | Resultado |
 |---|---|---|
-| Duracao | 2 h sem reiniciar a placa | **EM ANDAMENTO** - captura continua em `%TEMP%\soak_e13.txt` |
-| Reinicios inesperados | 0 banners novos durante o ensaio | a apurar |
-| Heap | sem queda monotonicamente decrescente; `min` estavel | a apurar |
-| Fila/FS | `gaps=0`, `pending.bin` drenando | a apurar |
-| Maior intervalo do loop | registrar e comparar com a origem (bloqueio de rede) | **medido 9.469 ms** - mesma ordem do bloqueio TLS da origem (7,9 s no handshake) |
-| Avisos de amostragem atrasada | contar e correlacionar com envio TB/Telegram | **observado** `amostragem atrasada 2265ms` |
+| Duracao | 2 h sem reiniciar a placa | **PROVADO** - 7.200 s exatos, uptime 116.629 -> 7.302.654 ms |
+| Reinicios inesperados | 0 banners novos | **PROVADO** - 0 banners, 0 quedas de carimbo de uptime |
+| Heap | sem deriva | **PROVADO** - minimo por faixa de 20 min entre 141.340 B e 144.108 B; global 108.424 B so no inicio (pico de TLS do boot) |
+| Fila/FS | `gaps=0`, fila drenando | **PROVADO** - `gaps=0` em 120 diagnosticos; `pending.bin` constante em 4 B (0 reg); 0 erro de VFS |
+| Watchdog/panic | 0 | **PROVADO** |
+| Maior intervalo do loop | comparar com a origem | **PROVADO (medido 9.469 ms)** - mesma ordem do bloqueio TLS da origem |
+| Avisos de amostragem atrasada | contar e correlacionar | **PROVADO** - 332 (~1 por ciclo de `getUpdates`) |
+| Telegram | falhas raras e recuperadas | **PROVADO** - 316 ok / 3 falhas (0,94%), todas `start_ssl_client: -1` transitórias |
+| ThingsBoard | sem queda de sessao | **PROVADO no Serial** (0 reconexoes, 4 servicos de fila ok=1); entrega real so se confere no TB (heartbeat e' silencioso) |
 
 ## 6. Pendencias para encerrar a Etapa 13
 
@@ -67,10 +88,9 @@ Executavel sem depender de mim: **`docs/ETAPA13_ROTEIRO_BANCADA.md`** (passo a p
 resultado esperado e como reverter). Ferramentas de apoio: `tools/captura_serial.ps1` (captura a serial
 por N segundos, com `-Reset` opcional) e `tools/analisa_ensaio.ps1` (extrai as metricas de um log).
 
-1. Concluir o ensaio de 2 h e extrair as metricas da secao 5 (`tools/analisa_ensaio.ps1`).
-2. Publicar a release **v1.7.2** com o asset `dist/MoniDG.bin` (nome exato) e conferir com `/ota`.
-3. Internet fora do ar (ThingsBoard + Telegram) - roteiro, Fase 3.
-4. Wi-Fi fora do ar - roteiro, Fase 4.
-5. Queda de energia deliberada - roteiro, Fase 5.
-6. Regressao de comandos e entradas - roteiro, Fase 6.
-7. Consolidar tudo em `docs/TRACEABILITY.md` (secao Etapa 13) e commitar.
+1. Publicar a release **v1.7.2** com o asset `dist/MoniDG.bin` (nome exato) e conferir com `/ota`.
+2. Internet fora do ar (ThingsBoard + Telegram) - roteiro, Fase 3.
+3. Wi-Fi fora do ar - roteiro, Fase 4.
+4. Queda de energia deliberada - roteiro, Fase 5.
+5. Regressao de comandos e entradas - roteiro, Fase 6.
+6. Consolidar em `docs/TRACEABILITY.md` (secao Etapa 13, ja iniciada com o ensaio) e commitar.

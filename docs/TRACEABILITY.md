@@ -800,4 +800,53 @@ Verificacao correta (blob do repositorio vs bytes crus da origem, nunca o arquiv
 `git rev-parse :<arquivo>` e comparar com `git hash-object --no-filters <origem>/<arquivo>`. Resultado
 atual: **15 dos 16 arquivos copiados batem**; a unica excecao e `input_group.h`, que tem o delta
 documentado da Etapa 5 (`inputLogicalLevel()`). Os adaptados (`src/state_store.cpp`, `src/tb_queue.cpp`,
+
+## Etapa 13 - Integracao e regressao
+
+Escopo do plano: provar que as 12 etapas funcionam **juntas** - compilacao limpa, reboots, servicos
+indisponiveis, nenhuma regressao funcional - e observar o conjunto por um periodo longo. A matriz
+completa, com o que ja esta provado e o que falta, fica em `docs/ETAPA13_CHECKLIST.md`; o passo a passo
+executavel fica em `docs/ETAPA13_ROTEIRO_BANCADA.md`.
+
+### Compilacao
+
+| Item | Comando | Resultado |
+|---|---|---|
+| Build limpo (do zero) | `pio run -t clean` + `pio run` | **SUCCESS em 51 s, 0 warnings, 0 erros** - 1.057.849 B (67,3%), RAM 50.712 B (15,5%) |
+| Harness host | `g++ -std=c++1z -Wall -Wextra -Iinclude -I<ArduinoJson>` | **545 verificacoes, 0 falhas** |
+| Origem intacta | `pio run -e nodemcuv2` no `Monitora_DG` | **SUCCESS** - 511.019 B (48,9%), RAM 48.168 B (58,8%) |
+
+### Ensaio prolongado - 2 h em placa real (2026-12-08)
+
+Janela `19:10:47` -> `21:10:47` (7200 s), uptime `116.629` -> `7.302.654` ms, **6.268 linhas**
+(6.255 com carimbo), captura sem resetar a placa.
+
+| Metrica | Resultado |
+|---|---|
+| Reinicios | **0** - nenhum banner de boot; uptime monotonico, **0 quedas de carimbo** |
+| Watchdog / panic | **0** |
+| Fila e historico | `gaps=0` nos **120** diagnosticos; `pending.bin` constante em 4 B (0 registros) - a fila nunca acumulou |
+| Sistema de arquivos | **0** erro de VFS/FS |
+| Heap | minimo por faixa de 20 min entre **141.340 B e 144.108 B**; minimo global **108.424 B** nos primeiros minutos (pico de TLS do boot). **Sem deriva** |
+| Maior intervalo do loop | **9.469 ms**; 332 avisos de `amostragem atrasada` (~1 por ciclo de `getUpdates`, 316 polls OK) |
+| Telegram | **316 ok / 3 falhas (0,94%)** - todas `start_ssl_client: -1` (CONNECT_FAIL ~2 s) em 389 s, 2.367 s e 3.054 s; recuperadas no ciclo seguinte, sem reinicio e sem perder comando |
+| ThingsBoard | **0 tentativas de conexao em 2 h** (sessao MQTT nunca caiu), **4** chamadas de servico da fila com `ok=1`, **0** falhas de publish |
+| Eventos de entrada | nenhum no periodo (entradas estaveis), como esperado |
+
+### Limitacoes e observacoes do conjunto
+
+- **A entrega ao ThingsBoard nao e' observavel pelo Serial**: `Telemetry::publishHeartbeat()` e
+  `publish()` nao logam sucesso nem falha - comportamento **identico ao da origem**, portanto paridade e
+  nao regressao. A verificacao real e' no ThingsBoard (`last_alive`, `uptime` e `wifi_rssi` devem ter
+  carimbo dos ultimos minutos). Sugestao para a Etapa 14: uma linha deduplicada (ex.: 1 a cada 10
+  heartbeats) para tornar o caminho observavel no log.
+- **O loop fica ~9,5 s cego durante as chamadas de rede (TLS)**, o mesmo bloqueio da origem. Com
+  amostragem nominal de 100 ms, pulsos mais curtos que isso dentro da janela de bloqueio podem ser
+  perdidos - limitacao do conjunto, registrada para o encerramento.
+- **Pendencias de integracao** (todas executaveis por `docs/ETAPA13_ROTEIRO_BANCADA.md`): publicar a
+  release `v1.7.2` com `dist/MoniDG.bin`; internet fora do ar (ThingsBoard+Telegram+NTP); Wi-Fi fora do
+  ar; queda de energia deliberada; regressao de `/s`, `/reboot`, `/ota` e das entradas com a carencia de
+  15 s.
+
+
 `src/time_source.cpp`, `src/telegram.cpp`) divergem de proposito e tem os deltas listados por etapa.
