@@ -566,6 +566,7 @@ bool Telegram::request(
 
    if (WiFi.status() != WL_CONNECTED) {
       dropTgConnection();
+      lastConnectMs_ = 0; // nenhuma conexao foi tentada (nao e' DNS/rota mortos: nao ha nem link)
       httpLog(method.c_str(), false, 0, httpStart);
       httpTransportLog(method.c_str(), "NO_WIFI", httpStart);
       tgLastReqEndMs = millis();
@@ -573,7 +574,12 @@ bool Telegram::request(
       return false;
    }
 
+   // Achado F17: a fase de conexao (DNS em hostByName() + handshake TLS) e' o unico sinal de DNS/rota
+   // mortos. Medida em separado da duracao total porque as politicas de espacamento decidem por ela.
+   const uint32_t connectStart = millis();
+
    if (!ensureConnection()) {
+      lastConnectMs_ = elapsedMs(connectStart);
       heapLog(method.c_str(), "pos-connect-fail");
       httpLog(method.c_str(), false, 0, httpStart);
       httpTransportLog(method.c_str(), "CONNECT_FAIL", httpStart);
@@ -581,6 +587,8 @@ bool Telegram::request(
       lastRequestMs_ = elapsedMs(httpStart);
       return false;
    }
+
+   lastConnectMs_ = elapsedMs(connectStart);
 
    heapLog(method.c_str(), "pre-connect");
 
@@ -1162,14 +1170,16 @@ void Telegram::update(uint32_t now) {
       firstPoll_ = false;
    }
 
-   // Spacing policy (achado F6): a poll that spent seconds in the call is a dead DNS/route, so the next
-   // attempt jumps to the cap instead of retrying every 20 s and blinding the acquisition for ~14 s each
-   // time. A success returns to the base interval.
-   pollDelayMs_ = nextTelegramPollDelay(framed, pollDurationMs, pollDelayMs_);
+   // Spacing policy (achado F6): a poll that spent seconds in DNS/handshake is a dead DNS/route, so the
+   // next attempt jumps to the cap instead of retrying every 20 s and blinding the acquisition for ~14 s
+   // each time. Achado F17: the criterion is the CONNECTION phase, not the total - a request that was
+   // written and then timed out waiting for the reply is server slowness and only doubles (20 -> 40 s).
+   pollDelayMs_ = nextTelegramPollDelay(framed, lastConnectMs_, pollDelayMs_);
 
-   if (!framed && pollDurationMs >= TG_POLL_SLOW_FAIL_MS) {
-      Serial.printf("[%lu] TG POLL: falha lenta (%lums; DNS/rota); proximo poll em %lums\n", static_cast<unsigned long>(millis()),
-                    static_cast<unsigned long>(pollDurationMs), static_cast<unsigned long>(pollDelayMs_));
+   if (!framed && telegramSlowConnect(lastConnectMs_)) {
+      Serial.printf("[%lu] TG POLL: falha lenta (conexao %lums de %lums; DNS/rota); proximo poll em %lums\n", static_cast<unsigned long>(millis()),
+                    static_cast<unsigned long>(lastConnectMs_), static_cast<unsigned long>(pollDurationMs),
+                    static_cast<unsigned long>(pollDelayMs_));
    }
 
    // Stamped after the call returned, so the interval is measured end -> next start.

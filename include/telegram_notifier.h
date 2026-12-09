@@ -55,9 +55,11 @@ private:
    bool retryPending_ = false;
 
    // Applies the backoff curve, honours Telegram's retry_after and abandons the sequence when
-   // the attempt budget of the current step is exhausted. `attemptDurationMs` is how long the failed
-   // step spent in the call: a slow attempt (DNS/route dead) jumps straight to the cap (achado F15).
-   void scheduleRetry(uint32_t attemptDurationMs);
+   // the attempt budget of the current step is exhausted. `connectDurationMs` is how long the failed
+   // step spent in DNS + TLS handshake (`Telegram::lastConnectDurationMs()`): a dead route jumps
+   // straight to the cap (achado F15), while a slow reply from the server keeps the short curve
+   // (achado F17).
+   void scheduleRetry(uint32_t connectDurationMs);
 
    void save();
    void startSequence();

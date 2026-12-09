@@ -33,3 +33,17 @@ inline VisualSendKind visualNextSend(bool queueEmpty) {
 inline bool visualBackDatedAccepted(bool queueEmpty, bool visualStateKnown) {
    return !queueEmpty || !visualStateKnown;
 }
+
+// O espelho de estado (linha dos LEDs) e' a ULTIMA coisa do chat a ser publicada numa queda - depois do
+// sticker e da mensagem, nunca antes.
+//
+// Medido em 09/12/2026 13:27: a rede caiu, o ATS transferiu a carga e a linha "⚪ ⚪ 🟡 ⚪" entrou no chat
+// ~20 s ANTES do "FALTOU LUZ!" (o aviso so' sai quando a carencia de 15 s confirma a queda, e o espelho
+// nao sabia esperar). Com a carencia correndo a queda ainda pode ser confirmada; com uma sequencia em voo
+// o chat esta' sendo escrito. Nos dois casos a linha espera: a ordem correta e' aviso -> espelho.
+//
+// A fila visual NAO perde nada nesse intervalo (`enqueueVisual` continua enfileirando): ela e' drenada em
+// ordem cronologica assim que a sequencia termina.
+inline bool visualHoldPending(bool fallGraceActive, bool sequenceInFlight) {
+   return fallGraceActive || sequenceInFlight;
+}

@@ -27,24 +27,26 @@ Ferramentas criadas para este roteiro:
 cd "D:\João\OneDrive\Documentos\Arduino\MoniDG_ESP32"
 git status --porcelain              # tem que estar vazio
 git log --oneline -1                # c25c6e3 (ou mais novo)
-Get-Item dist\MoniDG.bin            # 1.068.016 B - binario pronto para publicar
+Get-Item dist\MoniDG.bin            # 1.068.320 B - binario pronto para publicar
 Test-Path "$env:TEMP\soak_e13.done" # True = ensaio terminou
 ```
 
-**Anotar**: versao instalada na placa (mande `/s` no chat: deve dizer `Versao: 1.7.4`).
+**Anotar**: versao instalada na placa (mande `/s` no chat: deve dizer `Versao: 1.7.6`).
 
 ---
 
-## Fase 1 - Publicar a release v1.7.5 (10 min, no site do GitHub)
+## Fase 1 - Publicar a release v1.7.6 (10 min, no site do GitHub)
 
 1. Abra `https://github.com/jbacampos/MoniDG_ESP32/releases/new`.
-2. **Tag**: `v1.7.5` (criar a tag no publish, target `main`).
-3. **Titulo**: `MoniDG 1.7.5 - duracao da queda no aviso de RETORNO`.
-4. **Descricao** (sugestao): o aviso de RETORNO passa a publicar quanto tempo a energia ficou fora
-   (`Duração: 3d 20h 36m 59s`, entre o instante da FALTA confirmada e o do retorno) e a mesma duracao
-   acompanha o texto simplificado depois de o sticker ser apagado
-   (`💡Energia voltou em 09/12/2026 10:08, após 3d 20h 36m 59s`). O texto longo vive num armazenamento
-   apensado (indexado pelo `textId`), para nao deslocar o layout persistido.
+2. **Tag**: `v1.7.6` (criar a tag no publish, target `main`).
+3. **Titulo**: `MoniDG 1.7.6 - espelho de estado depois do aviso e retry sem falso "DNS morto"`.
+4. **Descricao** (sugestao): duas correcoes achadas na validacao em placa da 1.7.5. (a) A linha de estado
+   dos LEDs passou a esperar a carencia da queda e a sequencia FALTA/RETORNO: antes ela entrava no chat
+   ~20 s **antes** do "FALTOU LUZ!". (b) O salto do retry para 60 s deixou de usar a duracao total da
+   chamada e passou a usar so' a fase de conexao (DNS + handshake): uma resposta lenta do servidor
+   (`NO_DATA_TIMEOUT` de 8 s) nao e' mais tratada como rota morta, e a FALTA deixa de ficar 60 s na fila
+   (medido: `FALTA concluida total=76609ms`). Mantem a duracao da queda no RETORNO da 1.7.5.
+   A 1.7.5 nao chegou a ser publicada: esta release a substitui.
 5. **Anexe o arquivo** `dist\MoniDG.bin` - o nome do anexo tem que ser **exatamente `MoniDG.bin`**.
 6. Marque **Set as the latest release**. **Nao** deixe como *draft* nem marque *pre-release* (o firmware
    ignora os dois).
@@ -140,12 +142,16 @@ internet nao.
   tentativa de TB falha em ~13-14 s (o `hostByName()` espera o timeout do lwIP) e o log mostra
   **`TB: falha lenta (...; DNS/rota); proxima tentativa em 60000ms`**: as tentativas seguintes ficam
   espaçadas de 60 s (antes desta correção eram 5/10/20/40 s, cegando o loop a cada ~25 s);
-- o **poll do Telegram** também espaça (correção F6): aparece **`TG POLL: falha lenta (...ms; DNS/rota);
-  proximo poll em 60000ms`** a cada ~74 s (14 s de chamada + 60 s de espera) em vez de tentar a cada 20 s e
-  cegar o loop por 14 s em cada tentativa;
+- o **poll do Telegram** também espaça (correção F6): aparece **`TG POLL: falha lenta (conexao 14040ms de
+  15500ms; DNS/rota); proximo poll em 60000ms`** a cada ~74 s (14 s de chamada + 60 s de espera) em vez de
+  tentar a cada 20 s e cegar o loop por 14 s em cada tentativa; o numero de "conexao" e' o tempo gasto no
+  DNS/handshake - e' ele, e **nao** a duracao total, que decide o salto (correção F17: uma resposta lenta
+  do servidor apenas dobra 20 -> 40 s);
 - os **retries da notificação** também saltam ao teto (correção F15): `TG: retry fase=del_old tentativa=N
-  em=60000ms ... (falha lenta; DNS/rota)` em vez da curva 3/6/12/24 s - antes, uma FALTA durante a queda
-  levava **121 s** para sair e cada retry cegava o loop por 14 s;
+  em=60000ms error_code=0 conexao=14040ms (falha lenta; DNS/rota)` em vez da curva 3/6/12/24 s - antes, uma
+  FALTA durante a queda levava **121 s** para sair e cada retry cegava o loop por 14 s. Com o link **vivo**
+  e uma resposta perdida (`NO_DATA_TIMEOUT`), a linha mostra `conexao=~2000ms` **sem** o rotulo de falha
+  lenta e o retry e' de 3 s (correção F17);
 - **FALTA e RETORNO os dois no chat** (correção F11): se a energia cair e voltar inteira durante a
   indisponibilidade, ao reconectar saem as **duas** mensagens, cada uma com o instante original do seu
   evento (`TG estado` mostra `redePend=`/`segundo=1` enquanto o par está na fila);
@@ -192,12 +198,12 @@ Com a captura aberta (`.\tools\captura_serial.ps1 -Seconds 900 -Out "$env:TEMP\c
 
 | Acao | Esperado |
 |---|---|
-| `/s` no chat | mensagem com `Versao: 1.7.5`, `Hora`, `Estado: rede=.. alim=.. offgrid=.. gerador=..` |
+| `/s` no chat | mensagem com `Versao: 1.7.6`, `Hora`, `Estado: rede=.. alim=.. offgrid=.. gerador=..` |
 | `/reboot` no chat | aviso "Comando /reboot recebido", reinicia **uma vez** e nao repete o comando |
-| `/ota` no chat | `MoniDG já está atualizado. Versão: 1.7.5`, sem reiniciar |
+| `/ota` no chat | `MoniDG já está atualizado. Versão: 1.7.6`, sem reiniciar |
 | Jumper GPIO25 -> 3V3 por **10 s** e soltar | **nada** no Telegram (carencia de 15 s) e nenhum LED de FALTA |
-| Jumper GPIO25 -> 3V3 por **40 s** | aviso **FALTA** com o **instante do inicio** (nao o do fim) e sticker de falta |
-| Soltar o jumper | aviso **RETORNO** com a **duração da queda** (`⏳ Duração: 0m 40s`), e linha visual de LEDs; `TG estado` mostra `fallSticker`/`retSticker` novos; depois do apagamento do sticker, o texto simplificado mantém a duração (`💡Energia voltou em ... após 0m 40s`) |
+| Jumper GPIO25 -> 3V3 por **40 s** | aviso **FALTA** com o **instante do inicio** (nao o do fim) e sticker de falta; a linha de LEDs entra **depois** do sticker e da mensagem (antes da 1.7.6 ela entrava ~20 s antes; log `TG: LEDs aguardando o aviso da queda`) |
+| Soltar o jumper | aviso **RETORNO** com a **duração da queda** (`⏳ Duração: 0m 40s`), **e depois** a linha visual de LEDs; `TG estado` mostra `fallSticker`/`retSticker` novos; depois do apagamento do sticker, o texto simplificado mantém a duração (`💡Energia voltou em ... após 0m 40s`) |
 | `/s` de novo | `Estado: ... rede=0` (ou o estado que o jumper representa) |
 
 **Anotar**: ids das mensagens, `fallSticker`, `retSticker`, `visualFila` (aparecem na linha `TG estado`).
@@ -232,8 +238,9 @@ Com a captura aberta (`.\tools\captura_serial.ps1 -Seconds 900 -Out "$env:TEMP\c
 | Telegram | `getUpdates fim ok=` |
 | fila | `pending.bin=` / `gaps=` |
 | bloqueio do loop | `amostragem atrasada` / `maior intervalo entre amostras` |
-| poll do Telegram | `TG POLL: falha lenta` (só na 1.7.3+) |
-| retry da notificacao | `TG: retry ... (falha lenta; DNS/rota)` (só na 1.7.4+) |
+| poll do Telegram | `TG POLL: falha lenta` + `conexao Nms de Mms` (só na 1.7.3+; `conexao` na 1.7.6+) |
+| retry da notificacao | `TG: retry ... em=Nms ... conexao=Nms (falha lenta; DNS/rota)` (só na 1.7.4+; `conexao` na 1.7.6+) |
+| filtro do espelho de estado | `TG: LEDs aguardando o aviso da queda (graca=/fase=/fila=)` (só na 1.7.6+) |
 | fila de avisos FALTA/RETORNO | `TG estado: ... redePend=` / `segundo=` / `TG: proximo aviso na fila` |
 | snapshot da queda | `TG: snapshot da queda descartado (fila vazia` / `coalescido` |
 | duracao da queda | `TG: TEXT_RET duracao da queda=` e `Duração:` na mensagem (só na 1.7.5+) |
@@ -245,7 +252,7 @@ Com a captura aberta (`.\tools\captura_serial.ps1 -Seconds 900 -Out "$env:TEMP\c
 
 | Situacao | Reversao |
 |---|---|
-| Gravou um build de teste e quer o oficial | `pio run -t upload` (o firmware do repo, 1.7.5) |
+| Gravou um build de teste e quer o oficial | `pio run -t upload` (o firmware do repo, 1.7.6) |
 | Alterou `include\secrets.h` | `Copy-Item include\secrets.h.bak include\secrets.h` (faca o `.bak` antes) |
 | Quer conferir o que mudou | `git status` / `git diff` |
 | Liberar a porta serial | fechar a janela da captura, ou `Stop-Process -Id <pid>` |
@@ -261,7 +268,10 @@ Com a captura aberta (`.\tools\captura_serial.ps1 -Seconds 900 -Out "$env:TEMP\c
 | 09/12 09:17-10:08 | 4 - sem Wi-Fi | OK | 4 quedas (0,2 / 199,8 / 101,9 / 52,9 s), `NO_SSID_AVAIL`, reconexao automatica, fila 0 -> 9 registros e drenada, `gaps=0` |
 | 09/12 10:57-11:01 | 5 - queda de energia | OK | boot #38 `boot_reason=1`, estado/fila preservados, aviso `id=1001`, NTP + historico convertidos, LEDs `id=1002`, `gaps=0` |
 | 09/12 08:57-09:04 | 6 - comandos/entradas | OK | `/s` (933, 947), `/reboot` (boot #30), `/ota` (ja atualizado), carencia de 15 s descartando a queda transitoria, FALTA/RETORNO com stickers 940/941/943/944 |
-| 09/12 | 1 - release **v1.7.4** publicada | **PENDENTE** | asset `1.066.112 B` (F11+F15); tag `v1.7.4` |
-| 09/12 | 1 - release **v1.7.5** publicada | **PENDENTE** | asset `dist\MoniDG.bin` = 1.068.016 B (duracao da queda); tag `v1.7.5` |
+| 09/12 | 1 - release **v1.7.4** publicada | **NAO PUBLICADA** | superada pela 1.7.5 antes de publicar (asset `1.066.112 B`, F11+F15) |
+| 09/12 | 1 - release **v1.7.5** publicada | **NAO PUBLICADA** | superada pela 1.7.6 depois da validacao em placa (asset `1.068.016 B`, duracao da queda) |
+| 09/12 13:27 e 13:30 | 6 - regressao (build 1.7.5) | **falhou em dois pontos** | (a) o espelho `⚪ ⚪ 🟡 ⚪` entrou no chat ~20 s antes do "FALTOU LUZ!" (achado **F16**); (b) `deleteMessage` com `NO_DATA_TIMEOUT` de 8 s foi tratado como DNS morto e a FALTA saiu com `total=76609ms` (achado **F17**). Corrigidos na 1.7.6 |
+| 09/12 | 1 - release **v1.7.6** publicada | **PENDENTE** | asset `dist\MoniDG.bin` = 1.068.320 B (F16+F17); tag `v1.7.6` |
+| 09/12 | 3 e 6 - reexecutar na 1.7.6 | **PENDENTE** | conferir `TG: LEDs aguardando o aviso da queda`, a ordem aviso -> LEDs, e o retry de 3 s (sem rotulo de falha lenta) quando a conexao foi rapida |
 
 

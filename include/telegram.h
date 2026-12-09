@@ -72,9 +72,15 @@ public:
    uint32_t reuseStalls() const;
    uint32_t newConnections() const;
 
-   // Duration (ms) of the LAST request, successful or not. Read by the callers that schedule a retry:
-   // a request that spent seconds in the call is a dead DNS/route, not a fast refusal (achado F15).
+   // Duration (ms) of the LAST request, successful or not. Diagnostic only: the retry policies use
+   // lastConnectDurationMs(), because the total also carries the time the server spent answering.
    uint32_t lastRequestDurationMs() const { return lastRequestMs_; }
+
+   // Duration (ms) of the CONNECTION PHASE of the last request: DNS (`WiFi.hostByName`) + TLS handshake,
+   // measured around ensureConnection(). A reused connection costs ~0. This is the figure the spacing
+   // policies use to tell a dead DNS/route (seconds inside hostByName -> jump to the cap) from a fast
+   // refusal or a slow reply from the server (short retry), see include/tg_poll_backoff.h (F6/F15/F17).
+   uint32_t lastConnectDurationMs() const { return lastConnectMs_; }
 
    // Verdict of the LAST API reply parsed by this class. lastErrorCode() is 0 when the
    // previous call failed before any API reply (a transport problem, transient by
@@ -94,9 +100,13 @@ private:
    // mortos, ~14 s por tentativa) salta ao teto. RAM only, como o resto do estado do poll.
    uint32_t pollDelayMs_ = TELEGRAM_GETUPDATES_INTERVAL_MS;
 
-   // Duration of the last request, in ms (achado F15): the retry policies use it to tell a fast refusal
-   // from a dead DNS/route. RAM only, diagnostic-grade.
+   // Duration of the last request, in ms (achado F15): diagnostic only - the spacing policies use the
+   // CONNECTION phase below. RAM only, diagnostic-grade.
    uint32_t lastRequestMs_ = 0;
+
+   // Duration of the connection phase (DNS + TLS handshake) of the last request, in ms (achado F17). 0
+   // when the connection was reused or never attempted.
+   uint32_t lastConnectMs_ = 0;
    int32_t updateOffset_ = 0;
    bool firstPoll_ = true;
 

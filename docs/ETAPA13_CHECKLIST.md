@@ -150,6 +150,8 @@ correcao de F7) e `%TEMP%\cap_regressao.txt` (08:57:23 -> 09:04).
 | F10 | `[E][ssl_client.cpp:37] ... (-76) UNKNOWN ERROR CODE (004C)` a **cada** perda de link (8x no ensaio de Wi-Fi, 2x no de internet). Ruido do TLS em socket morto; as conexoes seguintes sao recriadas e voltam a `ok=1`. | P3 | aberto - opcional fechar os clientes TLS na borda `REDE: sem conexao` |
 | F11 | Nos ensaios, os pares FALTA+RETORNO que aconteceram **inteiros dentro** da queda de Wi-Fi nao geraram mensagem no chat (o estado final coincidia com o ultimo notificado). So o evento que continuou em falta depois da volta gerou FALTA (sticker `965`, texto `966`). | **P2** | **RESOLVIDO na 1.7.4** - ver abaixo |
 | F15 | **Os retries da notificacao nao tinham "falha lenta"**: com o DNS morto cada tentativa da sequencia custa ~14 s e a curva 3/6/12/24 s insistia rapido, somando 4 tentativas (56 s) em `DEL_FALL`. A FALTA (`total=121176ms`) so saiu quando a internet voltou, e o pior intervalo do loop (**28.241 ms**) veio de um retry empilhado com uma tentativa do TB. | **P2** | **RESOLVIDO na 1.7.4** - ver abaixo |
+| F16 | **A linha de estado entrava no chat antes do aviso da queda**: em 09/12 13:27 a rede caiu, o ATS transferiu a carga e o espelho `⚪ ⚪ 🟡 ⚪` foi publicado ~20 s **antes** do "FALTOU LUZ!" (o aviso so' sai quando a carencia de 15 s confirma; a linha visual nao sabia esperar). No chat o operador via o estado novo antes do aviso. | **P2** | **RESOLVIDO na 1.7.6** - ver abaixo |
+| F17 | **"Falha lenta" pelo tempo errado**: uma exclusao de sticker (`deleteMessage`) gastou 2 s no handshake e 6 s sem resposta (`NO_DATA_TIMEOUT`, `ssl_code=48`) e o criterio antigo (`duracao total >= 5 s`) a classificou como DNS/rota mortos, saltando o retry para **60 s**: a FALTA ficou na fila e saiu com `FALTA concluida total=76609ms` num link que respondia normalmente na tentativa seguinte. | **P2** | **RESOLVIDO na 1.7.6** - ver abaixo |
 | F3 | `E (...) wifi:sta is connecting, return error` + `[E][WiFiSTA.cpp:278] begin(): connect failed!` confirmados nos dois ensaios (2-3 linhas por queda, ~21 tentativas reais). Nao atrapalha a reconexao. | P3 | aberto - opcional |
 
 **Cobertura finalmente provada neste ensaio**: fila de telemetria crescendo com a rede fora
@@ -235,7 +237,10 @@ correcao de F7) e `%TEMP%\cap_regressao.txt` (08:57:23 -> 09:04).
 
 ### Pendencias que sobraram deste ensaio
 
-1. Publicar a release **v1.7.4** com `dist/MoniDG.bin` (1.066.112 B) e conferir `/ota` (Fase 1 do roteiro).
+1. Publicar a release **v1.7.6** com `dist/MoniDG.bin` (**1.068.320 B**) e conferir `/ota` (Fase 1 do
+   roteiro). A **1.7.4** e a **1.7.5** nao foram publicadas: cada uma foi superada pela correcao seguinte
+   antes de ir para o GitHub (webhook/`/ota` comparam versao, entao publicar uma imagem ja' corrigida com
+   o numero antigo quebraria a rastreabilidade).
 2. **Repetir a Fase 3** (internet fora do ar) para confirmar em placa as correcoes **F6** (`TG POLL: falha
    lenta`), **F15** (`TG: retry ... (falha lenta; DNS/rota)` a cada ~60 s) e **F11** (FALTA **e** RETORNO
    saindo os dois depois da volta, com a FALTA no instante original).
@@ -296,5 +301,47 @@ Nuance registrada no codigo: um **RETORNO reconstruido no boot** (a luz voltou c
 usa o mesmo `lastFallTs`, entao a duracao termina no instante do boot - que e' exatamente o instante que a
 mensagem publica como "voltou em".
 
-Falta a conferencia no chat depois de gravar a 1.7.5 (o harness cobre o calculo e o formato, nao o envio).
+**Hardware (09/12 13:26-13:30, build 1.7.5, queda de 61 s)**: `TG: TEXT_RET duracao da queda=1m 1s`
+instantes depois do `SEND_RET` do Huno (`message_id=1056`), e `TG: sticker: texto simplificado id=1057
+resultado=0 (com duracao)` depois do apagamento do sticker. No chat: `💡Energia voltou em 09/12/2026 13:28,
+após 1m 1s`. A duracao nunca foi inventada nos casos incomparaveis (o RETORNO reconstruido no boot desta
+mesma sessao registrou `duracao da queda=desconhecida`, como previsto).
+
+## 10. Ordem do espelho de estado e retry sem falso "DNS morto" (1.7.6)
+
+Dois defeitos observados na validacao em placa da 1.7.5 (log de 09/12/2026 13:26-13:30, queda de 61 s
+seguida de outra queda as 13:30):
+
+```text
+[56213] Transicao confirmada: rede=0 alim_rede=0 offgrid=1 gerador=0
+[56981] TG HTTP: sendMessage inicio          <- linha visual (id=1053)
+[60195] TG: LEDs enviados ... id=1053        <- "⚪ ⚪ 🟡 ⚪" ~20 s ANTES do aviso
+[69656] REDE: FALTA confirmada (graca vencida)
+[76309] TG: SEND_FALL inicio                 <- o sticker so' sai 9 s depois do espelho
+```
+
+e, na queda seguinte:
+
+```text
+[255290] TG: DEL_FALL inicio id=1054
+[263333] TG HTTP: deleteMessage ... first_byte=NONE ... result=NO_DATA_TIMEOUT duracao=8042ms
+[263382] TG: retry fase=del_old tentativa=1 em=60000ms (falha lenta; DNS/rota)
+[331417] TG: FALTA concluida total=76609ms
+```
+
+| Item | Como ficou |
+|---|---|
+| F16 - filtro do espelho | `visualHoldPending(fallGraceActive, sequenceInFlight)` (`include/tg_maint.h`, puro): a linha de LEDs nao sai enquanto a **carencia da queda** corre (a queda ainda pode ser confirmada e virar sticker + mensagem) nem enquanto ha **sequencia FALTA/RETORNO em voo** (`tgPhase != NONE`) |
+| F16 - efeito | a ordem no chat passa a ser **aviso -> espelho**: `FALTOU LUZ!` (sticker + texto) e so' depois `⚪ ⚪ 🟡 ⚪`; a fila visual nao perde nada, `enqueueVisual()` continua enfileirando e ela drena em ordem cronologica quando a sequencia termina |
+| F16 - log | `TG: LEDs aguardando o aviso da queda (graca=1 fase=none fila=1)` - uma vez por espera, nao a cada passo do loop |
+| F17 - criterio de falha lenta | `telegramSlowConnect(connectDurationMs)` (`include/tg_poll_backoff.h`, puro): "falha lenta" e' o tempo gasto **antes do envio** (DNS em `hostByName()` + handshake TLS), nao a duracao total da chamada |
+| F17 - medida | `Telegram::lastConnectDurationMs()` (novo, RAM): `request()` conta em volta de `ensureConnection()`; conexao reusada custa ~0 e `NO_WIFI` registra 0 |
+| F17 - efeito | `NO_DATA_TIMEOUT` (link vivo, servidor lento) volta a curva curta **3 s** em vez de 60 s: a FALTA do log acima sairia em ~12 s, nao em 76 s. O caso do F6 (DNS morto, ~14 s dentro do `hostByName()`) continua saltando ao teto |
+| F17 - log | `TG: retry ... em=3000ms ... conexao=2020ms` (sem o rotulo) e `TG POLL: falha lenta (conexao 14040ms de 15500ms; DNS/rota); proximo poll em 60000ms` quando e' lento de verdade |
+| Harness | `telegramSlowConnect` +7 verificacoes e `visualHoldPending` +4 - **793 verificacoes, 0 falhas** |
+| Build | `SUCCESS`, 0 warnings, Flash 1.061.737 B (67,5%), RAM 51.208 B (15,6%); `dist/MoniDG.bin` = **1.068.320 B** (MD5 `683a0827...`) |
+
+**A confirmar em placa (1.7.6)**: repetir a Fase 6 (jumper de 40 s) e conferir no chat a ordem
+`FALTOU LUZ!` -> `⚪ ⚪ 🟡 ⚪`, o Serial com `LEDs aguardando o aviso da queda` e, na Fase 3, o
+`TG POLL: falha lenta` com o campo `conexao`.
 

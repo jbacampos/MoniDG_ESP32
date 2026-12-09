@@ -926,12 +926,31 @@ Achados (detalhe e severidade em `docs/ETAPA13_CHECKLIST.md`, secao 7):
   prefixo exato do anterior (`kLegacySizes` ganhou 776). Duracoes impossiveis de medir (epoch x millis,
   `LostSession`) sao **omitidas**, nunca inventadas. Coberto por `testEventDuration()` e
   `testStickerLongText()`.
+- **A linha visual entrava no chat antes do aviso da queda** (achado **F16**, validacao em placa da 1.7.5,
+  09/12 13:27): o espelho `⚪ ⚪ 🟡 ⚪` era publicado assim que a transicao composta era confirmada, ~20 s
+  **antes** do "FALTOU LUZ!" (o aviso so' sai quando a carencia de 15 s confirma a queda). **Corrigido na
+  1.7.6**: `visualHoldPending(fallGraceActive, sequenceInFlight)` (`include/tg_maint.h`, puro) faz a linha
+  esperar a carencia e a sequencia; `serviceVisualNotice()` registra `TG: LEDs aguardando o aviso da queda`
+  uma vez por espera e a fila visual continua intacta (drena em ordem quando a sequencia termina).
+  Coberto por `testVisualSendDecision()` (+4 verificacoes).
+- **"Falha lenta" era medida pela duracao total da chamada** (achado **F17**, 09/12 13:30): um
+  `deleteMessage` gastou 2 s no handshake e 6 s sem resposta (`NO_DATA_TIMEOUT`, `ssl_code=48`) e o criterio
+  `duracao >= 5 s` o tratou como DNS/rota mortos, saltando o retry para **60 s** - a FALTA saiu com
+  `total=76609ms` num link que respondia normalmente na tentativa seguinte. **Corrigido na 1.7.6**:
+  `telegramSlowConnect(connectDurationMs)` (`include/tg_poll_backoff.h`, puro) decide pelo tempo da
+  **conexao** (DNS + handshake), medido por `Telegram::lastConnectDurationMs()` em volta de
+  `ensureConnection()`; `nextTelegramPollDelay()`, `nextTelegramRetryDelay()`,
+  `TelegramNotifier::scheduleRetry()` e `telegramRetrySchedule()` passaram a receber essa medida e os logs
+  mostram `conexao=Nms`. O caso do F6 (DNS morto, ~14 s dentro do `hostByName()`) continua saltando ao
+  teto. Coberto por `testTelegramPollBackoff()` e `testTelegramRetryBackoff()` (+7 verificacoes).
 - **Pendencias de integracao** (todas executaveis por `docs/ETAPA13_ROTEIRO_BANCADA.md`): publicar a
-  release `v1.7.5` com `dist/MoniDG.bin` (**1.068.016 B**), repetir a Fase 3 para confirmar F11 e F15 em
-  placa e a Fase 6 para conferir a duracao no chat. Executados em 09/12/2026: release v1.7.3 publicada e
+  release `v1.7.6` com `dist/MoniDG.bin` (**1.068.320 B**), repetir a Fase 3 para confirmar F11 e F15 em
+  placa e a Fase 6 para conferir a duracao no chat e a ordem aviso -> espelho (F16). Executados em
+  09/12/2026: release v1.7.3 publicada e
   instalada por `/ota`; internet fora do ar (08:24-08:39 e 10:32-10:40); Wi-Fi fora do ar (09:17-10:08, 4
-  quedas); **queda de energia (10:57-11:01, boot #38)**; e a regressao de `/s`, `/reboot`, `/ota` e das
-  entradas com a carencia de 15 s (08:57-09:04). Harness host: **782 verificacoes, 0 falhas**.
+  quedas); **queda de energia (10:57-11:01, boot #38)**; a regressao de `/s`, `/reboot`, `/ota` e das
+  entradas com a carencia de 15 s (08:57-09:04); e a regressao de 13:26-13:30 com a 1.7.5, que provou a
+  duracao no chat (`após 1m 1s`) e expos F16/F17. Harness host: **793 verificacoes, 0 falhas**.
 
 
 `src/time_source.cpp`, `src/telegram.cpp`) divergem de proposito e tem os deltas listados por etapa.

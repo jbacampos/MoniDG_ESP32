@@ -124,6 +124,9 @@ constexpr char LED_OFF[] = "\xE2\x9A\xAA";              // ⚪ estado OFF/inativ
 bool visualStateKnown = false;
 PowerState lastVisualState{};
 
+// Diagnostic-only (achado F16): the hold message is printed once per hold, not on every loop pass.
+bool visualHoldLogged = false;
+
 // Defined after saveState(); declared here because the transition/grace/bootstrap paths enqueue
 // snapshots of the state at the instant of the event.
 void enqueueVisual(const PowerState &s);
@@ -1066,16 +1069,18 @@ void telegramRetrySchedule(const char *label) {
    }
 
    // Achado F15: a curva 3/6/12/24 s e' para falha RAPIDA. Uma tentativa que gastou segundos no
-   // handshake (DNS/rota mortos, ~14 s medidos) salta direto ao teto, senao cada retry custa mais 14 s
-   // de loop cego - foi assim que uma FALTA levou 121 s para sair em 09/12/2026.
-   const uint32_t attemptMs = telegram.lastRequestDurationMs();
-   const uint32_t delayMs = nextTelegramRetryDelay(tgRetryAttempts, attemptMs, retryAfterMs);
+   // DNS/handshake (DNS/rota mortos, ~14 s medidos) salta direto ao teto, senao cada retry custa mais 14 s
+   // de loop cego - foi assim que uma FALTA levou 121 s para sair em 09/12/2026. Achado F17: a medida e' a
+   // fase de CONEXAO, nao a duracao total (uma resposta lenta do servidor nao e' rota morta).
+   const uint32_t connectMs = telegram.lastConnectDurationMs();
+   const uint32_t delayMs = nextTelegramRetryDelay(tgRetryAttempts, connectMs, retryAfterMs);
 
    tgRetryPending = true;
    tgRetryNextMillis = millis() + delayMs;
 
-   Serial.printf("[%lu] TG: retry %s em=%lums tentativa=%u%s\n", static_cast<unsigned long>(millis()), label, static_cast<unsigned long>(delayMs),
-                 tgRetryAttempts, (attemptMs >= TG_POLL_SLOW_FAIL_MS) ? " (falha lenta; DNS/rota)" : "");
+   Serial.printf("[%lu] TG: retry %s em=%lums tentativa=%u conexao=%lums%s\n", static_cast<unsigned long>(millis()), label, static_cast<unsigned long>(delayMs),
+                 tgRetryAttempts, static_cast<unsigned long>(connectMs),
+                 telegramSlowConnect(connectMs) ? " (falha lenta; DNS/rota)" : "");
 }
 
 // Resolves a persisted message id awaiting deletion. Returns true when the id no longer blocks the
@@ -1305,9 +1310,23 @@ void serviceVisualNotice() {
       return; // a previous failure is still backing off
    }
 
-   if (persisted.tgPhase != TG_PHASE_NONE) {
-      return; // never interleave with the FALTA/RETORNO sequence
+   // Achado F16: a linha de estado nunca entra no chat antes do aviso da queda. Enquanto a carencia corre
+   // (a queda ainda pode ser confirmada e virar sticker + mensagem) ou uma sequencia FALTA/RETORNO esta' em
+   // voo, a linha espera - em 09/12/2026 13:27 o "⚪ ⚪ 🟡 ⚪" entrou ~20 s ANTES do "FALTOU LUZ!". A fila
+   // nao perde nada: ela drena em ordem cronologica assim que a sequencia termina.
+   if (visualHoldPending(persisted.redeFailGraceActive, persisted.tgPhase != TG_PHASE_NONE)) {
+      if (!visualHoldLogged) {
+         visualHoldLogged = true;
+
+         // The line wraps because the message is long; the flag keeps it to one line per hold.
+         Serial.printf("[%lu] TG: LEDs aguardando o aviso da queda (graca=%d fase=%s fila=%u)\n", static_cast<unsigned long>(millis()),
+                       persisted.redeFailGraceActive ? 1 : 0, phaseName(persisted.tgPhase), static_cast<unsigned>(persisted.visualQueue.count));
+      }
+
+      return; // never interleave with the grace window or the FALTA/RETORNO sequence
    }
+
+   visualHoldLogged = false;
 
    if (persisted.visualDeletePendingId != 0) {
       if (resolvePendingDelete(persisted.visualDeletePendingId, "LEDs antigos")) {

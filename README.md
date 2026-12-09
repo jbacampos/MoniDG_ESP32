@@ -236,6 +236,19 @@ aceite - a conversao dos registros **desta** sessao:
   `TELEGRAM_PHASE_STUCK_MS`, os comandos sao liberados.
 - Custo: cada `getUpdates` fecha a conexao TLS (como na origem), ~2,3 s por poll.
 
+### Avisos de FALTA/RETORNO e linha de estado (Etapa 11)
+
+- O aviso sai como **sticker + mensagem** e a **linha de estado dos LEDs vem sempre depois**: a linha
+  silenciosa espera a carencia de 15 s e a sequencia terminar, senao o espelho aparecia no chat antes do
+  "FALTOU LUZ!" (corrigido na **1.7.6**, `visualHoldPending()` em `include/tg_maint.h`).
+- O **RETORNO** publica quanto tempo a energia ficou fora (`⏳ Duração: 3d 20h 36m 59s`) e o texto
+  simplificado que substitui o sticker apagado preserva a informacao
+  (`💡Energia voltou em 09/12/2026 10:08, após 3d 20h 36m 59s`). Duracao impossivel de medir e' omitida,
+  nunca inventada.
+- Espacamento das falhas: **falha lenta** (salto para 60 s) e' o tempo gasto no **DNS/handshake**, nao a
+  duracao total da chamada - uma resposta lenta do servidor mantem a curva curta de 3 s (corrigido na
+  **1.7.6**, `telegramSlowConnect()` em `include/tg_poll_backoff.h`).
+
 ### Aviso de boot (Etapa 11a)
 
 Uma mensagem por boot, enviada assim que o Telegram responde (~2 s depois de ligar). Exemplo do formato:
@@ -328,9 +341,10 @@ g++ -std=c++1z -Wall -Wextra -Iinclude test/host/test_logic.cpp -o test/host/tes
 .\test\host\test_logic.exe
 ```
 
-Resultado atual: **782 verificacoes, 0 falhas** (545 da linha de base + 11 do backoff do MQTT + 21 da fila
-visual + 11 do poll do Telegram + 13 dos retries da notificacao + 27 da fila de avisos FALTA/RETORNO + 22
-da duracao da queda + 20 do texto longo + 3 do snapshot retro-datado, alem das 26 de
+Resultado atual: **793 verificacoes, 0 falhas** (545 da linha de base + 11 do backoff do MQTT + 21 da fila
+visual + 16 do poll do Telegram + 15 dos retries da notificacao + 27 da fila de avisos FALTA/RETORNO + 22
+da duracao da queda + 20 do texto longo + 7 do espelho visual de LEDs (snapshot retro-datado e espera pela
+queda), alem das 26 de
 `testGetUpdatesParsing()` e das 8 migracoes de layout, que so compilam quando `ArduinoJson` esta no
 include path - agora ha `lib_deps` para isso). Comando:
 

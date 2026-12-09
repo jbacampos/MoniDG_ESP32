@@ -210,8 +210,6 @@ void TelegramNotifier::update() {
       save();
    }
 
-   const uint32_t stepStartedMs = millis();
-
    switch (state_->tgPhase) {
       case TG_PHASE_NONE:
          startSequence();
@@ -240,12 +238,13 @@ void TelegramNotifier::update() {
    // error that no retry can change (bad token, chat not found, no rights to send, invalid
    // sticker), the sequence is abandoned instead of being retried forever: the persisted
    // phase would never be released and the command poll waits for it. Any other failure is
-   // retried after the backoff delay below.
+   // retried after the backoff delay below, which is sized by the CONNECTION phase of the
+   // failed call (achado F17), never by its total duration.
    if (state_->tgPhase == phaseBefore) {
       if (telegram_->lastErrorFatal()) {
          abortSequence("erro fatal da API");
       } else {
-         scheduleRetry(static_cast<uint32_t>(millis() - stepStartedMs));
+         scheduleRetry(telegram_->lastConnectDurationMs());
       }
    } else {
       stepPhase_ = state_->tgPhase;
@@ -255,7 +254,7 @@ void TelegramNotifier::update() {
    }
 }
 
-void TelegramNotifier::scheduleRetry(uint32_t attemptDurationMs) {
+void TelegramNotifier::scheduleRetry(uint32_t connectDurationMs) {
    if (stepAttempts_ < 0xFFFF) {
       stepAttempts_++;
    }
@@ -269,17 +268,22 @@ void TelegramNotifier::scheduleRetry(uint32_t attemptDurationMs) {
    }
 
    // Achado F15: a curva 3/6/12/24/48/60 s e' para falha RAPIDA. Uma tentativa que gastou segundos no
-   // handshake (DNS/rota mortos: ~14 s medidos em 09/12/2026) salta direto ao teto - insistir rapido
+   // DNS/handshake (DNS/rota mortos: ~14 s medidos em 09/12/2026) salta direto ao teto - insistir rapido
    // custava mais 14 s de loop cego por tentativa e manteve a FALTA bloqueada por 121 s.
-   const uint32_t delayMs = nextTelegramRetryDelay(stepAttempts_, attemptDurationMs, retryAfterMs);
+   //
+   // Achado F17: o que decide e' a fase de CONEXAO, nao a duracao total. Em 09/12/2026 13:30 um
+   // deleteMessage gastou 2 s no handshake e 6 s sem resposta (NO_DATA_TIMEOUT) e foi tratado como rota
+   // morta: a FALTA ficou 60 s na fila (`total=76609ms`) com a internet respondendo normalmente.
+   const uint32_t delayMs = nextTelegramRetryDelay(stepAttempts_, connectDurationMs, retryAfterMs);
 
    retryPending_ = true;
    retryDelayMs_ = delayMs;
    nextAttemptMillis_ = millis() + delayMs;
 
-   Serial.printf("[%lu] TG: retry fase=%s tentativa=%u em=%lums error_code=%d%s\n", static_cast<unsigned long>(millis()), tgPhaseName(state_->tgPhase),
+   Serial.printf("[%lu] TG: retry fase=%s tentativa=%u em=%lums error_code=%d conexao=%lums%s\n", static_cast<unsigned long>(millis()), tgPhaseName(state_->tgPhase),
                  stepAttempts_, static_cast<unsigned long>(retryDelayMs_), telegram_->lastErrorCode(),
-                 (attemptDurationMs >= TG_POLL_SLOW_FAIL_MS) ? " (falha lenta; DNS/rota)" : "");
+                 static_cast<unsigned long>(connectDurationMs),
+                 telegramSlowConnect(connectDurationMs) ? " (falha lenta; DNS/rota)" : "");
 
    // Attempt budget: a step that keeps failing is given up on, so the phase can never park the
    // command poll forever.

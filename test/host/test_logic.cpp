@@ -624,6 +624,15 @@ void testTelegramPollBackoff() {
 
    // Estado nao inicializado (0) nunca encolhe o intervalo abaixo da base.
    EXPECT(nextTelegramPollDelay(false, 1000, 0) == 40000);
+
+   // Achado F17: a "falha lenta" e' o tempo gasto na CONEXAO (DNS + handshake), nao a duracao total da
+   // chamada. Um NO_DATA_TIMEOUT de 8 s (2 s de conexao + 6 s sem resposta) tem rota viva e nao pode
+   // congelar o canal por 60 s.
+   EXPECT(!telegramSlowConnect(2029));
+   EXPECT(!telegramSlowConnect(TG_POLL_SLOW_FAIL_MS - 1));
+   EXPECT(telegramSlowConnect(TG_POLL_SLOW_FAIL_MS));
+   EXPECT(telegramSlowConnect(14038));      // hostByName() esperando o timeout do lwIP
+   EXPECT(!telegramSlowConnect(0));         // conexao reusada ou nunca tentada
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -648,6 +657,13 @@ void testTelegramRetryBackoff() {
    // retry_after (429) do Telegram vence quando pede mais, ja limitado pelo chamador.
    EXPECT(nextTelegramRetryDelay(1, 2025, 20000) == 20000);
    EXPECT(nextTelegramRetryDelay(1, 14038, 20000) == TELEGRAM_RETRY_BACKOFF_MAX_MS);
+
+   // Achado F17 (09/12/2026 13:30): a exclusao do sticker da FALTA gastou 2 s no handshake e 6 s sem
+   // resposta (NO_DATA_TIMEOUT). A duracao total (8 s) passava do limiar, mas a CONEXAO nao: com o criterio
+   // antigo a FALTA levou 76609 ms para sair (60 s de espera) num link que respondia normalmente. Agora a
+   // curva curta vale e a sequencia segue em 3 s.
+   EXPECT(nextTelegramRetryDelay(1, 2020, 0) == 3000);
+   EXPECT(nextTelegramRetryDelay(2, 2020, 0) == 6000);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1004,6 +1020,13 @@ void testVisualSendDecision() {
    EXPECT(visualBackDatedAccepted(false, true));
    EXPECT(!visualBackDatedAccepted(true, true));
    EXPECT(visualBackDatedAccepted(true, false)); // nenhuma linha enviada ainda: e' o que existe
+
+   // Achado F16 (09/12/2026 13:27): o espelho de estado espera a carencia da queda e a sequencia
+   // FALTA/RETORNO. Sem isso o "⚪ ⚪ 🟡 ⚪" entrou no chat ~20 s antes do "FALTOU LUZ!".
+   EXPECT(visualHoldPending(true, false));  // carencia correndo: a queda pode ser confirmada
+   EXPECT(visualHoldPending(false, true));  // sequencia em voo: o chat esta' sendo escrito
+   EXPECT(visualHoldPending(true, true));   // os dois
+   EXPECT(!visualHoldPending(false, false)); // chat livre: a linha sai na hora
 }
 
 // ---------------------------------------------------------------------------------------------
