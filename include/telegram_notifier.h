@@ -82,9 +82,11 @@ private:
    void retireStickerEvent(StickerEvent &slot, int32_t targetId, bool deleted);
 
    String buildMessage(bool returnOfEnergy) const;
-   // Substitute text of the event currently held in state_->tgTimestamp (original instant, never
-   // the edit instant): "<emoji>Energia caiu/retornou em dd/mm/yyyy hh:mm".
-   String buildShortText(bool returnOfEnergy) const;
+   // Texto substituto do evento atual em state_->tgTimestamp (instante original, nunca o da edicao):
+   // "<emoji>Energia caiu/voltou em dd/mm/yyyy hh:mm[, após <duracao>]". Preenche `out` (sempre NUL) para
+   // o chamador guardar tanto a copia curta de StickerEvent::shortText quanto a longa (com a duracao da
+   // queda) em PersistedState::longTexts.
+   void buildShortText(bool returnOfEnergy, char *out, size_t outSize) const;
 
    int nextIndex(int *order, size_t count, size_t &position);
    void shuffle(int *order, size_t count);

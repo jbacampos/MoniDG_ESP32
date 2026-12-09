@@ -204,10 +204,120 @@ struct StickerEvent {
    char shortText[STICKER_SHORT_TEXT_MAX] = {0}; // substitute text preserved verbatim
 };
 
-// FIFO of sticker events whose sticker was already deleted (by the maintenance or by DEL_OLD at a
+// FIFO de sticker events whose sticker was already deleted (by the maintenance or by DEL_OLD at a
 // new FALTA) but whose text still has to be simplified. Persisted so a pending edit survives a
 // reboot and the association is never lost when a current slot is reused by a newer event.
 constexpr uint8_t STICKER_EDIT_QUEUE_CAP = 6;
+
+// Texto simplificado COM a duracao da queda, ex.: "💡Energia voltou em 09/12/2026 10:08, após
+// 3d 20h 36m 59s". Nao cabe nos 44 B de StickerEvent::shortText, e AUMENTAR aquele array deslocaria
+// todo o layout persistido depois dele (returnMaint, editQueue, otaAssetUrl, fila de avisos F11): o
+// state.bin de um firmware anterior deixaria de ser um prefixo exato. Por isso o texto longo vive num
+// armazenamento proprio, APENSADO no fim de PersistedState e indexado pelo textId da mensagem, que e'
+// unico. O job de edicao (StickerEvent) continua sendo a associacao sticker <-> texto, e o shortText
+// antigo fica como FALLBACK quando a entrada nao existe (overflow ou state.bin de firmware anterior).
+constexpr uint8_t STICKER_LONG_TEXT_MAX = 72; // cabe "💡... 49d 23h 59m 59s" + NUL
+constexpr uint8_t STICKER_LONG_TEXT_CAP = STICKER_EDIT_QUEUE_CAP;
+
+struct StickerLongText {
+   int32_t textId = 0;                        // message_id do texto que sera simplificado
+   char text[STICKER_LONG_TEXT_MAX] = {0};    // substituto preservado verbatim
+};
+
+struct StickerLongTextStore {
+   StickerLongText items[STICKER_LONG_TEXT_CAP]{};
+   uint8_t count = 0;
+   uint16_t dropped = 0; // diagnostic: textos descartados no overflow (nunca silencioso)
+
+   void clear() {
+      for (uint8_t i = 0; i < STICKER_LONG_TEXT_CAP; ++i) {
+         items[i] = StickerLongText{};
+      }
+
+      count = 0;
+      dropped = 0;
+   }
+
+   // Copia truncando em dstSize-1 e sempre terminando em NUL (types.h nao inclui <stdio.h>).
+   static void copyText(char *dst, size_t dstSize, const char *src) {
+      if (dstSize == 0) {
+         return;
+      }
+
+      size_t i = 0;
+
+      for (; (i + 1) < dstSize && src[i] != '\0'; ++i) {
+         dst[i] = src[i];
+      }
+
+      dst[i] = '\0';
+   }
+
+   // Texto guardado para `textId`, ou nullptr quando nao ha (o chamador usa o shortText do job).
+   const char *find(int32_t textId) const {
+      if (textId <= 0) {
+         return nullptr;
+      }
+
+      for (uint8_t i = 0; i < count; ++i) {
+         if (items[i].textId == textId) {
+            return items[i].text;
+         }
+      }
+
+      return nullptr;
+   }
+
+   // Guarda (ou substitui) o texto de `textId`. No overflow o MAIS ANTIGO sai e false e' devolvido,
+   // para o chamador registrar no Serial.
+   bool put(int32_t textId, const char *text) {
+      if (textId <= 0) {
+         return true;
+      }
+
+      for (uint8_t i = 0; i < count; ++i) {
+         if (items[i].textId == textId) {
+            copyText(items[i].text, sizeof(items[i].text), text);
+            return true;
+         }
+      }
+
+      bool ok = true;
+
+      if (count == STICKER_LONG_TEXT_CAP) {
+         for (uint8_t i = 1; i < count; ++i) {
+            items[i - 1] = items[i];
+         }
+
+         --count;
+         ++dropped;
+         ok = false;
+      }
+
+      items[count].textId = textId;
+      copyText(items[count].text, sizeof(items[count].text), text);
+      ++count;
+      return ok;
+   }
+
+   // Remove a entrada de `textId` (a edicao ja foi resolvida).
+   void remove(int32_t textId) {
+      for (uint8_t i = 0; i < count; ++i) {
+         if (items[i].textId != textId) {
+            continue;
+         }
+
+         for (uint8_t j = static_cast<uint8_t>(i + 1); j < count; ++j) {
+            items[j - 1] = items[j];
+         }
+
+         --count;
+         items[count] = StickerLongText{};
+         return;
+      }
+   }
+};
+
 
 struct StickerEditQueue {
    StickerEvent items[STICKER_EDIT_QUEUE_CAP]{};
@@ -350,6 +460,19 @@ struct PersistedState {
    bool tgPending2 = false;
    bool tgPending2Rede = false;
    Timestamp tgPending2Ts{};
+
+   // --- Appended by firmware 1.7.5 (duracao da queda nos avisos) ---
+   //
+   // Instante da ultima FALTA confirmada: e' o inicio da janela cuja duracao o RETORNO publica
+   // ("Duração: 3d 20h 36m 59s"). Fica aqui, e nao em redeFailStarted, porque aquele campo e' da
+   // logica da carencia e e' sobrescrito por qualquer queda detectada (inclusive a transitoria).
+   // Um RETORNO reconstruido no boot (o tempo desligado nao e' observavel) usa este mesmo instante:
+   // a duracao termina no instante do boot, que e' o que a mensagem ja publica como "voltou em".
+   Timestamp lastFallTs{};
+
+   // Texto simplificado COM a duracao (nao cabe em StickerEvent::shortText - ver o comentario do
+   // StickerLongTextStore). Indexado pelo textId da mensagem.
+   StickerLongTextStore longTexts{};
 };
 
 // Reason of a boot/reboot. The CODE is the STABLE value published (as a NUMBER) to ThingsBoard

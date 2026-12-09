@@ -22,6 +22,7 @@
 
 #include "boot_reason.h"
 #include "env_tag.h"
+#include "event_duration.h"
 #include "input_group.h"
 #include "ota_asset.h"
 #include "ota_body.h"
@@ -815,6 +816,113 @@ void testContradictions() {
 }
 
 // ---------------------------------------------------------------------------------------------
+// Duracao da queda (FALTA -> RETORNO) publicada no aviso e no texto simplificado.
+// ---------------------------------------------------------------------------------------------
+void testEventDuration() {
+   Timestamp fall;
+   fall.kind = TsKind::Epoch;
+   fall.value = 1796800000;
+   fall.subsecond = 500;
+
+   Timestamp back = fall;
+   back.value += 3600; // +1 h
+   back.subsecond = 900;
+
+   uint32_t elapsedMs = 0;
+   EXPECT(eventElapsedMs(fall, back, elapsedMs));
+   EXPECT(elapsedMs == 3600400u);
+
+   char text[32];
+   EXPECT(formatEventElapsed(fall, back, text, sizeof(text)));
+   EXPECT(strcmp(text, "1h 0m 0s") == 0);
+
+   // O formato do requisito: 3 dias, 20 h, 36 m e 59 s.
+   Timestamp longAgo = fall;
+   Timestamp now = fall;
+   now.value += (3u * 86400u) + (20u * 3600u) + (36u * 60u) + 59u;
+   now.subsecond = 500;
+   EXPECT(formatEventElapsed(longAgo, now, text, sizeof(text)));
+   EXPECT(strcmp(text, "3d 20h 36m 59s") == 0);
+
+   // Mesma sessao, sem NTP: millis() dos dois lados.
+   Timestamp sessionA;
+   sessionA.kind = TsKind::SessionMillis;
+   sessionA.value = 1000;
+   Timestamp sessionB = sessionA;
+   sessionB.value = 1000 + 90000;
+   EXPECT(formatEventElapsed(sessionA, sessionB, text, sizeof(text)));
+   EXPECT(strcmp(text, "1m 30s") == 0);
+
+   // Instantes NAO comparaveis: sessao perdida, epoch com millis, ou o retorno antes da queda.
+   Timestamp lost = sessionA;
+   lost.kind = TsKind::LostSession;
+   EXPECT(!eventElapsedMs(lost, back, elapsedMs));
+   EXPECT(!eventElapsedMs(sessionA, back, elapsedMs));
+   EXPECT(!eventElapsedMs(back, fall, elapsedMs));
+   EXPECT(!eventElapsedMs(sessionB, sessionA, elapsedMs));
+
+   // Teto de ~49 dias (formatUptime recebe uint32_t).
+   Timestamp ancient = fall;
+   ancient.value = 0;
+   Timestamp farFuture = fall;
+   farFuture.value = 2000000000u;
+   EXPECT(eventElapsedMs(ancient, farFuture, elapsedMs));
+   EXPECT(elapsedMs == static_cast<uint32_t>(EVENT_DURATION_MAX_MS));
+}
+
+// ---------------------------------------------------------------------------------------------
+// Armazenamento do texto simplificado COM a duracao (nao cabe em StickerEvent::shortText).
+// ---------------------------------------------------------------------------------------------
+void testStickerLongText() {
+   StickerLongTextStore store;
+   store.clear();
+   EXPECT(store.count == 0);
+   EXPECT(store.find(10) == nullptr);
+
+   // Texto do requisito, com o emoji em bytes (o fonte e' ASCII puro).
+   const char *retText = "\xF0\x9F\x92\xA1"
+                         "Energia voltou em 09/12/2026 10:08, ap\xC3\xB3s 3d 20h 36m 59s";
+
+   EXPECT(store.put(10, retText));
+   EXPECT(store.put(20, "curto"));
+   EXPECT(store.count == 2);
+   EXPECT(strcmp(store.find(10), retText) == 0); // preservado inteiro
+   EXPECT(strcmp(store.find(20), "curto") == 0);
+   EXPECT(store.find(30) == nullptr);
+
+   // Substituir o mesmo textId nao cria duplicata.
+   EXPECT(store.put(10, "novo"));
+   EXPECT(store.count == 2);
+   EXPECT(strcmp(store.find(10), "novo") == 0);
+
+   // Overflow: os MAIS ANTIGOS saem e o contador registra (nunca silencioso).
+   store.clear();
+   for (int32_t id = 1; id <= static_cast<int32_t>(STICKER_LONG_TEXT_CAP) + 2; ++id) {
+      store.put(id, "texto");
+   }
+   EXPECT(store.count == STICKER_LONG_TEXT_CAP);
+   EXPECT(store.dropped == 2);
+   EXPECT(store.find(1) == nullptr);
+   EXPECT(store.find(2) == nullptr);
+   EXPECT(store.find(3) != nullptr);
+
+   // Remove libera a vaga e limpa a entrada.
+   const int32_t removed = 3 + STICKER_LONG_TEXT_CAP - 1;
+   store.remove(removed);
+   EXPECT(store.count == STICKER_LONG_TEXT_CAP - 1);
+   EXPECT(store.find(removed) == nullptr);
+
+   // Texto maior que o campo: trunca em STICKER_LONG_TEXT_MAX-1 sem estourar.
+   char huge[STICKER_LONG_TEXT_MAX + 40];
+   memset(huge, 'A', sizeof(huge) - 1);
+   huge[sizeof(huge) - 1] = '\0';
+
+   store.clear();
+   EXPECT(store.put(99, huge));
+   EXPECT(strlen(store.find(99)) == STICKER_LONG_TEXT_MAX - 1);
+}
+
+// ---------------------------------------------------------------------------------------------
 // Visual snapshot queue (ETAPA 1): a rapid FALTA -> RETORNO keeps BOTH snapshots, in order; the
 // overflow coalesces the oldest and reports it (never silently).
 // ---------------------------------------------------------------------------------------------
@@ -899,11 +1007,11 @@ void testVisualSendDecision() {
 // introduced later start at their safe defaults. An unknown size is rejected.
 // ---------------------------------------------------------------------------------------------
 void testStateMigration() {
-   const size_t sizes[7] = {60, 68, 76, 84, 120, 636, 764};
+   const size_t sizes[8] = {60, 68, 76, 84, 120, 636, 764, 776};
 
-   EXPECT(sizeof(PersistedState) == 776);
+   EXPECT(sizeof(PersistedState) == 1244);
 
-   for (size_t s = 0; s < 7; ++s) {
+   for (size_t s = 0; s < 8; ++s) {
       const size_t size = sizes[s];
       const int fixtureFailures = failures;
 
@@ -1026,6 +1134,11 @@ void testStateMigration() {
       EXPECT(!m.tgPendingRede);
       EXPECT(!m.tgPending2);
       EXPECT(m.tgPending2Ts.value == 0);
+
+      // Duracao da queda e textos longos (apendice depois de 776): comecam zerados e sem entradas.
+      EXPECT(m.lastFallTs.value == 0);
+      EXPECT(m.longTexts.count == 0);
+      EXPECT(m.longTexts.find(1) == nullptr);
 
       printf("  migracao %3u B -> %u B: %s\n", static_cast<unsigned>(size), static_cast<unsigned>(sizeof(PersistedState)),
              (failures == fixtureFailures) ? "OK" : "FALHOU");
@@ -1543,6 +1656,8 @@ int main() {
    testTelegramPollBackoff();
    testTelegramRetryBackoff();
    testTgEventQueue();
+   testEventDuration();
+   testStickerLongText();
    testContradictions();
    testVisualQueue();
    testVisualSendDecision();

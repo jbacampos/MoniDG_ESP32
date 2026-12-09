@@ -50,6 +50,13 @@ inline bool demotePersistedSessionTimestamps(PersistedState &state) {
       changed = true;
    }
 
+   // Instante da ultima FALTA confirmada (duracao do RETORNO): e' um instante real do evento, entao
+   // segue a mesma regra dos outros carimbos. `value == 0` e' o marcador de "nunca houve FALTA" (o
+   // campo e' zerado nos resets), e um campo nunca usado nao deve forcar regravacao do state.bin.
+   if (state.lastFallTs.value != 0 && demoteSessionTimestamp(state.lastFallTs)) {
+      changed = true;
+   }
+
    // Segundo evento da fila de avisos FALTA/RETORNO (achado F11): mesma regra, senao um RETORNO
    // enfileirado antes do reboot seria resolvido contra a referencia NTP errada. So' vale quando ha
    // um evento na segunda posicao: uma posicao vazia nao carrega instante nenhum.

@@ -3,6 +3,7 @@
 #include <WiFi.h>
 
 #include "config.h"
+#include "event_duration.h"
 #include "secrets.h"
 #include "state_store.h"
 #include "sticker_maint.h"
@@ -487,9 +488,10 @@ void TelegramNotifier::stepTextFall() {
       return;
    }
 
-   // Record the association so the text can be simplified once the sticker is deleted.
+   // Record the association so the text can be simplified once the sticker is deleted. A FALTA nao tem
+   // duracao: o texto cabe em StickerEvent::shortText e o armazenamento longo nao e' usado.
    state_->fallMaint.textId = textId;
-   snprintf(state_->fallMaint.shortText, sizeof(state_->fallMaint.shortText), "%s", buildShortText(false).c_str());
+   buildShortText(false, state_->fallMaint.shortText, sizeof(state_->fallMaint.shortText));
 
    finishSequence(false);
 }
@@ -528,6 +530,12 @@ void TelegramNotifier::stepTextRet() {
 
    Serial.printf("[%lu] TG: TEXT_RET inicio\n", static_cast<unsigned long>(tText));
 
+   // Diagnostico: a duracao so' existe quando a FALTA que abriu a janela tem instante comparavel.
+   char duration[24];
+   const bool hasDuration = formatEventElapsed(state_->lastFallTs, state_->tgTimestamp, duration, sizeof(duration));
+
+   Serial.printf("[%lu] TG: TEXT_RET duracao da queda=%s\n", static_cast<unsigned long>(millis()), hasDuration ? duration : "desconhecida");
+
    int32_t textId = 0;
    const bool ok = telegram_->sendText(buildMessage(true), textId);
 
@@ -538,9 +546,25 @@ void TelegramNotifier::stepTextRet() {
       return;
    }
 
-   // Record the association so the text can be simplified once the sticker is deleted.
+   // Record the association so the text can be simplified once the sticker is deleted. O texto do
+   // RETORNO carrega a duracao da queda e NAO cabe nos 44 B de StickerEvent::shortText: a copia longa
+   // vai para o armazenamento proprio (indexado pelo textId) e o shortText guarda a versao truncada
+   // como fallback.
    state_->returnMaint.textId = textId;
-   snprintf(state_->returnMaint.shortText, sizeof(state_->returnMaint.shortText), "%s", buildShortText(true).c_str());
+
+   char longText[STICKER_LONG_TEXT_MAX];
+   buildShortText(true, longText, sizeof(longText));
+
+   // Copia CURTA (fallback) em StickerEvent::shortText: o campo tem STICKER_SHORT_TEXT_MAX e o texto
+   // longo nao cabe. O truncamento e' EXPLICITO com "%.*s" (um "%s" direto geraria o aviso
+   // -Wformat-truncation do toolchain do ESP32); a versao integra esta em longTexts.
+   snprintf(state_->returnMaint.shortText, sizeof(state_->returnMaint.shortText), "%.*s",
+            static_cast<int>(sizeof(state_->returnMaint.shortText) - 1), longText);
+
+   if (!state_->longTexts.put(textId, longText)) {
+      Serial.printf("[%lu] TG: textos longos cheios; entrada mais antiga descartada (dropped=%u)\n", static_cast<unsigned long>(millis()),
+                    static_cast<unsigned>(state_->longTexts.dropped));
+   }
 
    finishSequence(true);
 }
@@ -561,8 +585,20 @@ String TelegramNotifier::buildMessage(bool returnOfEnergy) const {
       snprintf(when, sizeof(when), "horário desconhecido");
    }
 
-   char buffer[320];
-   snprintf(buffer, sizeof(buffer), "O %s Sr. %s %s:\n%s %s %s\n%s %s", adjective, person, verb, emoji, text, emoji, EMOJI_CLOCK, when);
+   // Duracao total da queda: so' no RETORNO e so' quando os dois instantes sao comparaveis (o RETORNO
+   // reconstruido no boot sem a FALTA desta sessao/estado persistido nao tem janela para medir).
+   char outage[48] = {0};
+
+   if (returnOfEnergy) {
+      char duration[24];
+
+      if (formatEventElapsed(state_->lastFallTs, state_->tgTimestamp, duration, sizeof(duration))) {
+         snprintf(outage, sizeof(outage), "\nDuração: %s", duration);
+      }
+   }
+
+   char buffer[360];
+   snprintf(buffer, sizeof(buffer), "O %s Sr. %s %s:\n%s %s %s\n%s %s%s", adjective, person, verb, emoji, text, emoji, EMOJI_CLOCK, when, outage);
 
    return String(buffer);
 }
@@ -590,7 +626,7 @@ void TelegramNotifier::retireStickerEvent(StickerEvent &slot, int32_t targetId, 
    slot = StickerEvent{};
 }
 
-String TelegramNotifier::buildShortText(bool returnOfEnergy) const {
+void TelegramNotifier::buildShortText(bool returnOfEnergy, char *out, size_t outSize) const {
    char when[24];
 
    if (state_->tgTimestamp.kind == TsKind::Epoch) {
@@ -599,17 +635,16 @@ String TelegramNotifier::buildShortText(bool returnOfEnergy) const {
       snprintf(when, sizeof(when), "horário desconhecido");
    }
 
-   char message[64];
-   snprintf(message, sizeof(message), "%sEnergia %s em %s", returnOfEnergy ? EMOJI_RETURN : EMOJI_FALL, returnOfEnergy ? "retornou" : "caiu", when);
+   // No RETORNO a duracao total da queda acompanha o texto ("... após 3d 20h 36m 59s"), inclusive
+   // depois de o sticker ser apagado e a mensagem ser simplificada.
+   char duration[24];
+   const bool hasDuration = returnOfEnergy && formatEventElapsed(state_->lastFallTs, state_->tgTimestamp, duration, sizeof(duration));
 
-   // Platform delta (build only, no behaviour change): STICKER_SHORT_TEXT_MAX is the persisted field
-   // size. In the unexpected case the formatted line does not fit, it is truncated EXPLICITLY here
-   // instead of relying on a silent snprintf truncation (which the ESP32 toolchain warns about, and
-   // the ESP8266 one did not).
-   char buffer[STICKER_SHORT_TEXT_MAX];
-   snprintf(buffer, sizeof(buffer), "%.*s", static_cast<int>(STICKER_SHORT_TEXT_MAX - 1), message);
-
-   return String(buffer);
+   if (hasDuration) {
+      snprintf(out, outSize, "%sEnergia voltou em %s, após %s", EMOJI_RETURN, when, duration);
+   } else {
+      snprintf(out, outSize, "%sEnergia %s em %s", returnOfEnergy ? EMOJI_RETURN : EMOJI_FALL, returnOfEnergy ? "voltou" : "caiu", when);
+   }
 }
 
 int TelegramNotifier::nextIndex(int *order, size_t count, size_t &position) {

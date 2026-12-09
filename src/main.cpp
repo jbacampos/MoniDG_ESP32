@@ -479,6 +479,12 @@ void onTimeSynced(const char *source) {
       changed = true;
    }
 
+   // Instante da ultima FALTA: sem resolver, a duracao do proximo RETORNO ficaria "desconhecida" mesmo
+   // com o relogio ja sincronizado nesta sessao.
+   if (timeSource.resolve(persisted.lastFallTs)) {
+      changed = true;
+   }
+
    if (changed) {
       saveState();
    }
@@ -559,6 +565,10 @@ void serviceRedeFailGrace() {
    // redeFailStarted is that same instant. The two always describe the same moment.
    enqueue(redeFailState, persisted.redeFailStarted);
    notifier.onRedeTransition(persisted.redeFailStarted);
+
+   // Inicio da janela cuja duracao o RETORNO publica ("Duração: 3d 20h 36m 59s"). Fica num campo
+   // proprio porque redeFailStarted e' da logica da carencia e muda a cada queda detectada.
+   persisted.lastFallTs = persisted.redeFailStarted;
    // A confirmed FALTA is a real transition: its snapshot (the state AT the fall instant) is queued for
    // the visual line. It goes to the FRONT: the snapshots confirmed between the fall and this
    // confirmation (the ATS transfer and anything else that settled during the grace window) were already
@@ -736,6 +746,9 @@ void reconcileBoot() {
       persisted.tgPending2 = false;
       persisted.tgForceNotify = false;
       persisted.tgPhase = TG_PHASE_NONE;
+      // Sem historico confiavel nao ha janela de queda a medir nem texto longo a preservar.
+      persisted.lastFallTs = Timestamp{};
+      persisted.longTexts.clear();
       persisted.redeFailGraceActive = false;
       persisted.validReliable = true;
 
@@ -863,6 +876,9 @@ void resetCrossEnvironmentStore() {
    persisted.fallMaint = StickerEvent{};
    persisted.returnMaint = StickerEvent{};
    persisted.editQueue = StickerEditQueue{};
+   // A duracao da queda e os textos longos pertencem ao ambiente que esta sendo abandonado.
+   persisted.lastFallTs = Timestamp{};
+   persisted.longTexts.clear();
 
    saveState();
 
@@ -1368,15 +1384,23 @@ bool stickerAttemptEdit(StickerEvent &job, uint32_t nowEpoch) {
       return true;
    }
 
-   const Telegram::EditResult r = telegram.editMessageText(job.textId, String(job.shortText));
+   // O texto simplificado COM a duracao da queda vive no armazenamento proprio (nao cabe nos 44 B de
+   // StickerEvent::shortText); o shortText e' o fallback quando a entrada nao existe.
+   const char *longText = persisted.longTexts.find(job.textId);
+   const String substitute = (longText != nullptr) ? String(longText) : String(job.shortText);
+
+   const Telegram::EditResult r = telegram.editMessageText(job.textId, substitute);
 
    if (r != Telegram::EditResult::Failed) {
       // Edited / already carries the substitute text / nothing to edit: done.
       job.state = static_cast<uint8_t>(StickerMaintState::Done);
       job.nextAttemptEpoch = 0;
 
-      Serial.printf("[%lu] TG: sticker: texto simplificado id=%ld resultado=%d\n", static_cast<unsigned long>(millis()),
-                    static_cast<long>(job.textId), static_cast<int>(r));
+      // A entrada do texto longo cumpriu o papel: o texto ja esta no chat.
+      persisted.longTexts.remove(job.textId);
+
+      Serial.printf("[%lu] TG: sticker: texto simplificado id=%ld resultado=%d%s\n", static_cast<unsigned long>(millis()),
+                    static_cast<long>(job.textId), static_cast<int>(r), (longText != nullptr) ? " (com duracao)" : " (sem duracao)");
       return true;
    }
 
