@@ -813,7 +813,7 @@ executavel fica em `docs/ETAPA13_ROTEIRO_BANCADA.md`.
 | Item | Comando | Resultado |
 |---|---|---|
 | Build limpo (do zero) | `pio run -t clean` + `pio run` | **SUCCESS em 51 s, 0 warnings, 0 erros** - 1.057.849 B (67,3%), RAM 50.712 B (15,5%) |
-| Harness host | `g++ -std=c++1z -Wall -Wextra -Iinclude -I<ArduinoJson>` | **545 verificacoes, 0 falhas** |
+| Harness host | `g++ -std=c++1z -Wall -Wextra -Iinclude -I<ArduinoJson>` | **588 verificacoes, 0 falhas** |
 | Origem intacta | `pio run -e nodemcuv2` no `Monitora_DG` | **SUCCESS** - 511.019 B (48,9%), RAM 48.168 B (58,8%) |
 
 ### Ensaio prolongado - 2 h em placa real (2026-12-08)
@@ -889,12 +889,19 @@ Achados (detalhe e severidade em `docs/ETAPA13_CHECKLIST.md`, secao 7):
   com a fila cheia, recusam esse snapshot (`dropped`) em vez do estado atual. Coberto por
   `testVisualQueue()` (**577 verificacoes, 0 falhas**) e provado em placa no reteste de 09/12 10:01-10:08
   (`snapshot da queda coalescido (dropped=4)`, fila drenada em ordem ate `id=985` = estado atual).
+- **O poll do Telegram nao espacava as falhas** (achado **F6** dos ensaios de 09/12): com o Wi-Fi de pe e o
+  DNS morto cada `getUpdates` custava ~14,0 s e o poll continuava tentando a cada 20 s - o loop ficou cego
+  em ~56 % de uma janela de 273 s, com pior intervalo de **28.118 ms**. **Corrigido na 1.7.3**:
+  `include/tg_poll_backoff.h` (puro, mesma forma do `tb_backoff.h`) e `pollDelayMs_` em `Telegram` - falha
+  lenta (>= 5 s) salta ao teto de 60 s, falha rapida dobra 20 -> 40 -> 60 s e o sucesso volta a 20 s; log
+  novo `TG POLL: falha lenta (...)`. Coberto por `testTelegramPollBackoff()` (**588 verificacoes, 0
+  falhas**); confirmacao em placa depende de repetir a Fase 3 do roteiro.
 - **Pendencias de integracao** (todas executaveis por `docs/ETAPA13_ROTEIRO_BANCADA.md`): publicar a
-  release `v1.7.3` com `dist/MoniDG.bin` (**1.064.912 B**); queda de energia deliberada; e, da secao 8 do
-  checklist, o **backoff lento do poll do Telegram** (F6, P2: 28,1 s de loop cego com a internet fora) e a
-  decisao sobre FALTA+RETORNO coalescidos quando o par acontece inteiro dentro de uma queda de rede (F11).
-  Executados em 09/12/2026: internet fora do ar (08:24-08:39), Wi-Fi fora do ar (09:17-10:08, 4 quedas) e a
-  regressao de `/s`, `/reboot`, `/ota` e das entradas com a carencia de 15 s (08:57-09:04).
+  release `v1.7.3` com `dist/MoniDG.bin` (**1.065.072 B**); repetir a Fase 3 para confirmar F6 em placa;
+  queda de energia deliberada; e a decisao sobre FALTA+RETORNO coalescidos quando o par acontece inteiro
+  dentro de uma queda de rede (F11). Executados em 09/12/2026: internet fora do ar (08:24-08:39), Wi-Fi
+  fora do ar (09:17-10:08, 4 quedas) e a regressao de `/s`, `/reboot`, `/ota` e das entradas com a carencia
+  de 15 s (08:57-09:04).
 
 
 `src/time_source.cpp`, `src/telegram.cpp`) divergem de proposito e tem os deltas listados por etapa.

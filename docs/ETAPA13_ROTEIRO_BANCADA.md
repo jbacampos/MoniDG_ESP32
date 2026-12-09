@@ -27,7 +27,7 @@ Ferramentas criadas para este roteiro:
 cd "D:\João\OneDrive\Documentos\Arduino\MoniDG_ESP32"
 git status --porcelain              # tem que estar vazio
 git log --oneline -1                # c25c6e3 (ou mais novo)
-Get-Item dist\MoniDG.bin            # 1.064.912 B - binario pronto para publicar
+Get-Item dist\MoniDG.bin            # 1.065.072 B - binario pronto para publicar
 Test-Path "$env:TEMP\soak_e13.done" # True = ensaio terminou
 ```
 
@@ -57,7 +57,7 @@ $r = Invoke-RestMethod 'https://api.github.com/repos/jbacampos/MoniDG_ESP32/rele
 $r.assets | ForEach-Object { "$($_.name) = $($_.size) B" }
 ```
 
-**Esperado**: `tag=v1.7.3 draft=False prerelease=False` e `MoniDG.bin = 1064912 B`.
+**Esperado**: `tag=v1.7.3 draft=False prerelease=False` e `MoniDG.bin = 1065072 B`.
 
 > Opcional e recomendado: **apague o asset da v1.7.1** (ou a release inteira). Aquela imagem nao tem a
 > correcao do `Accept` e, se for instalada, deixa o aparelho sem conseguir baixar atualizacoes futuras.
@@ -139,6 +139,9 @@ internet nao.
   tentativa de TB falha em ~13-14 s (o `hostByName()` espera o timeout do lwIP) e o log mostra
   **`TB: falha lenta (...; DNS/rota); proxima tentativa em 60000ms`**: as tentativas seguintes ficam
   espaçadas de 60 s (antes desta correção eram 5/10/20/40 s, cegando o loop a cada ~25 s);
+- o **poll do Telegram** também espaça (correção F6): aparece **`TG POLL: falha lenta (...ms; DNS/rota);
+  proximo poll em 60000ms`** a cada ~74 s (14 s de chamada + 60 s de espera) em vez de tentar a cada 20 s e
+  cegar o loop por 14 s em cada tentativa;
 - nenhum reinicio (`banners de boot no log` = 0);
 - `pending.bin` crescendo durante a queda (telemetria enfileirada);
 - depois de religar: reconexao, drenagem da fila (`pending.bin=0 reg`) e nenhuma perda (`gaps=0`);
@@ -223,6 +226,7 @@ Com a captura aberta (`.\tools\captura_serial.ps1 -Seconds 900 -Out "$env:TEMP\c
 | Telegram | `getUpdates fim ok=` |
 | fila | `pending.bin=` / `gaps=` |
 | bloqueio do loop | `amostragem atrasada` / `maior intervalo entre amostras` |
+| poll do Telegram | `TG POLL: falha lenta` (só na 1.7.3+) |
 | pior heap | `minfree=` / `\| min ` |
 | comandos | `Comando /s recebido` / `/reboot` / `/ota` |
 
@@ -240,7 +244,7 @@ Com a captura aberta (`.\tools\captura_serial.ps1 -Seconds 900 -Out "$env:TEMP\c
 
 | Data | Fase | Resultado | Observacoes |
 |---|---|---|---|
-| 09/12 | 1 - release v1.7.3 publicada | **PENDENTE** | asset `dist\MoniDG.bin` = 1.064.912 B, tag `v1.7.3` |
+| 09/12 | 1 - release v1.7.3 publicada | **PENDENTE** | asset `dist\MoniDG.bin` = 1.065.072 B, tag `v1.7.3` |
 | 08/12 | 2 - ensaio 2 h | OK | `soak_e13.txt`: 0 reinicios, 332 avisos de atraso, 316 `ok=1` / 3 falhas, `gaps=0` |
 | 09/12 08:24-08:39 | 3 - sem internet | OK | TB salta ao teto (60 s); pior bloqueio **28,1 s** (poll do Telegram, achado F6); recuperou sozinho em 2,8 s, sem reboot, `gaps=0` |
 | 09/12 09:17-10:08 | 4 - sem Wi-Fi | OK | 4 quedas (0,2 / 199,8 / 101,9 / 52,9 s), `NO_SSID_AVAIL`, reconexao automatica, fila 0 -> 9 registros e drenada, `gaps=0` |

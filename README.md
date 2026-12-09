@@ -328,8 +328,9 @@ g++ -std=c++1z -Wall -Wextra -Iinclude test/host/test_logic.cpp -o test/host/tes
 .\test\host\test_logic.exe
 ```
 
-Resultado atual: **519 verificacoes, 0 falhas** (493 anteriores + 26 da suite `testGetUpdatesParsing()`,
-que so compila quando `ArduinoJson` esta no include path - agora ha `lib_deps` para isso). Comando:
+Resultado atual: **588 verificacoes, 0 falhas** (545 da linha de base + 11 do backoff do MQTT + 21 da fila
+visual + 11 do poll do Telegram, alem das 26 de `testGetUpdatesParsing()`, que so compila quando
+`ArduinoJson` esta no include path - agora ha `lib_deps` para isso). Comando:
 
 ```powershell
 $env:PATH = "$env:USERPROFILE\.platformio\packages\toolchain-gccmingw32\bin;" + $env:PATH

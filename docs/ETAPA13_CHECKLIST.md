@@ -15,7 +15,7 @@ Convencoes desta lista:
 | Item | Como | Resultado |
 |---|---|---|
 | Build limpo (do zero) | `pio run -t clean` + `pio run` | **PROVADO** - 51 s, **0 warnings**, **0 erros**, 1.057.849 B (67,3% do slot), RAM 50.712 B (15,5%) |
-| Harness host | `g++ -std=c++1z -Wall -Wextra -Iinclude -I<ArduinoJson>` + executar | **PROVADO** - **545 verificacoes, 0 falhas** |
+| Harness host | `g++ -std=c++1z -Wall -Wextra -Iinclude -I<ArduinoJson>` + executar | **PROVADO** - **588 verificacoes, 0 falhas** |
 | Origem intacta | `pio run -e nodemcuv2` no `Monitora_DG` | **PROVADO** - SUCCESS, 511.019 B (48,9%), RAM 48.168 B (58,8%) |
 
 ## 2. Reinicios e persistencia
@@ -89,10 +89,10 @@ Executavel sem depender de mim: **`docs/ETAPA13_ROTEIRO_BANCADA.md`** (passo a p
 resultado esperado e como reverter). Ferramentas de apoio: `tools/captura_serial.ps1` (captura a serial
 por N segundos, com `-Reset` opcional) e `tools/analisa_ensaio.ps1` (extrai as metricas de um log).
 
-1. Publicar a release **v1.7.3** com o asset `dist/MoniDG.bin` (nome exato, **1.064.912 B**) e conferir com
+1. Publicar a release **v1.7.3** com o asset `dist/MoniDG.bin` (nome exato, **1.065.072 B**) e conferir com
    `/ota` - **PENDENTE**.
 2. Internet fora do ar (ThingsBoard + Telegram) - **EXECUTADO** em 09/12 08:24-08:39 (`cap_sem_internet.txt`);
-   resta o achado **F6** (poll do Telegram) e a cobertura de fila/FALTA atrasada descrita na secao 8.
+   o achado **F6** (poll do Telegram) foi corrigido na 1.7.3 - **repetir a fase** para confirmar em placa.
 3. Wi-Fi fora do ar - **EXECUTADO** em 09/12 09:17-10:08 (`cap_sem_wifi.txt`), com 4 quedas e fila offline.
 4. Queda de energia deliberada - roteiro, Fase 5 - **PENDENTE**.
 5. Regressao de comandos e entradas - **EXECUTADO** em 09/12 08:57-09:04 (`cap_regressao.txt`).
@@ -142,7 +142,7 @@ correcao de F7) e `%TEMP%\cap_regressao.txt` (08:57:23 -> 09:04).
 
 | # | Achado | Severidade | Situacao |
 |---|---|---|---|
-| F6 | **O poll do Telegram nao tem "falha lenta"**: com Wi-Fi de pe e DNS morto, cada `getUpdates` custa ~14,0 s (o `hostByName()` espera o timeout do lwIP) e continua tentando a cada 20 s - nao recebe o salto ao teto que o TB ganhou em F1. Medido: 9 falhas (98,4 s) + 4 falhas de TB (55,7 s) = **~154 s de loop cego em ~273 s (56 %)**, pior intervalo **28.118 ms**. | P2 | aberto - sugestao: reusar a politica de `include/tb_backoff.h` no intervalo do poll |
+| F6 | **O poll do Telegram nao tinha "falha lenta"**: com Wi-Fi de pe e DNS morto, cada `getUpdates` custava ~14,0 s (o `hostByName()` espera o timeout do lwIP) e continuava tentando a cada 20 s - sem o salto ao teto que o TB ganhou em F1. Medido: 9 falhas (98,4 s) + 4 falhas de TB (55,7 s) = **~154 s de loop cego em ~273 s (56 %)**, pior intervalo **28.118 ms**. | P2 | **RESOLVIDO na 1.7.3** - ver abaixo |
 | F7 | **A linha visual de LEDs fechava no estado errado**: o snapshot da queda entrava na fila so na confirmacao da FALTA (15 s depois) e **pelo fim**, atras dos estados que o ATS ja tinha estabilizado. A linha mais antiga saia por ultimo e o chat terminava mostrando o instante da queda (`id=969`, `alim_rede=1`) em vez do estado atual (so o LED do offgrid). No 1o evento o mesmo mecanismo saturou a fila e um estado real ("tudo desligado") foi coalescido (`perdidos=1`). | **P2** | **RESOLVIDO na 1.7.3** - ver abaixo |
 | F8 | Com a fila cheia, o snapshot retro-datado e' recusado (`pushFront` devolve falso e incrementa `dropped`), preservando o estado atual; num burst maior que 8 transicoes **algo** e' coalescido (agora o "flash" da queda, nunca o estado atual). | P3 | comportamento documentado |
 | F9 | Na borda de uma queda de Wi-Fi o `WiFi.status()` voltou a `CONNECTED` por um instante: um `TB: connect` passou (`ok=1`, 2,1 s) e o `getUpdates` seguinte morreu **dentro do handshake** (`start_ssl_client: -76`) custando **9,7 s** - o pior intervalo do ensaio (**11,9 s**) veio dai, nao da queda em si. | P3 | aberto - limite conhecido do core 2.0.17 (o `connect()` nao tem timeout) |
@@ -166,13 +166,33 @@ correcao de F7) e `%TEMP%\cap_regressao.txt` (08:57:23 -> 09:04).
 - **Hardware (09/12 10:01-10:08, build 1.7.3)**: `snapshot da queda coalescido (dropped=4)` e a fila
   drenou em ordem (`id=979..985`), **terminando em `rede=0 alim_rede=0 offgrid=1 gerador=0`** (o chat fecha
   no estado atual); as transicoes seguintes (`986`, `989`) mantiveram a ordem.
-- Build: `SUCCESS`, 0 warnings, Flash 1.058.329 B (67,3%), RAM 50.712 B (15,5%); `dist/MoniDG.bin` =
-  **1.064.912 B**.
+- Build: `SUCCESS`, 0 warnings, Flash 1.058.501 B (67,3%), RAM 50.712 B (15,5%); `dist/MoniDG.bin` =
+  **1.065.072 B**.
+
+### Correcao de F6 (espacamento do poll do Telegram)
+
+- `include/tg_poll_backoff.h` (**novo**, puro e testavel no host, mesma forma do `tb_backoff.h`):
+  `TELEGRAM_GETUPDATES_INTERVAL_MS` (20 s, movida de `config.h`), `TG_POLL_MAX_MS` (60 s) e
+  `TG_POLL_SLOW_FAIL_MS` (5 s), mais a funcao `nextTelegramPollDelay()`: sucesso -> 20 s; **falha lenta
+  (>= 5 s)** -> salta ao teto (60 s); falha rapida -> dobra 20 -> 40 -> 60 s.
+- `include/telegram.h` / `src/telegram.cpp`: `pollDelayMs_` (RAM) substitui o intervalo fixo no gate do
+  poll, o tempo da chamada e' medido e o espacamento atualizado a cada poll; `begin()` volta ao regime
+  normal. Log novo: `TG POLL: falha lenta (14040ms; DNS/rota); proximo poll em 60000ms`.
+- **Harness**: `testTelegramPollBackoff()` (11 verificacoes) - **588 verificacoes, 0 falhas**.
+- **Efeito esperado**: numa queda de 5 min como a de 09/12 os polls que bloqueiam caem de ~13 para ~4
+  (~56 % -> ~19 % do tempo cego). Se um poll do Telegram coincidir com uma tentativa do TB no MESMO passo
+  do loop ainda somam ~28 s, mas isso deixa de ser sistematico (hoje acontecia a cada ~22 s).
+- **Custo**: depois da volta da internet o primeiro poll pode demorar ate 60 s (mesma ordem do TB); o
+  primeiro sucesso volta a 20 s.
+- Build: `SUCCESS`, 0 warnings, Flash 1.058.501 B (67,3%); `dist/MoniDG.bin` = **1.065.072 B**.
+- **A confirmar em placa**: repetir a Fase 3 (internet fora do ar) e conferir a linha `TG POLL: falha
+  lenta` a cada ~74 s (14 s de chamada + 60 s de espera) e a reducao dos avisos `amostragem atrasada`.
 
 ### Pendencias que sobraram deste ensaio
 
 1. Publicar a release **v1.7.3** e conferir `/ota` (Fase 1 do roteiro).
-2. F6: backoff lento no poll do Telegram (P2).
+2. **Repetir a Fase 3** (internet fora do ar) para confirmar em placa a correcao de **F6**
+   (`TG POLL: falha lenta`).
 3. F11: decidir se FALTA+RETORNO dentro de uma queda de rede deve aparecer no chat.
 4. Fase 5 (queda de energia deliberada) continua pendente.
 
