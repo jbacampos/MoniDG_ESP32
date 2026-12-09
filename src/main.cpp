@@ -128,6 +128,11 @@ PowerState lastVisualState{};
 // snapshots of the state at the instant of the event.
 void enqueueVisual(const PowerState &s);
 
+// Same, but for a snapshot whose instant PRECEDES what is already queued (the FALTA snapshot, taken at
+// the fall instant and only confirmed after the grace window): it goes to the FRONT of the queue so the
+// chronological order is kept and the LAST line sent is always the CURRENT state.
+void enqueueVisualFront(const PowerState &s);
+
 // Boot record (NVS, MoniRes pattern): what the PREVIOUS run looked like (uptime/heap/RSSI at the last
 // checkpoint) and how many boots the device already had. Written once per boot + one checkpoint every
 // BOOT_RECORD_CHECKPOINT_MS, never in the hot path.
@@ -548,9 +553,12 @@ void serviceRedeFailGrace() {
    // redeFailStarted is that same instant. The two always describe the same moment.
    enqueue(redeFailState, persisted.redeFailStarted);
    notifier.onRedeTransition(persisted.redeFailStarted);
-   // A confirmed FALTA is a real transition: its snapshot (the state AT the fall instant) is queued
-   // for the visual line, in chronological order.
-   enqueueVisual(redeFailState);
+   // A confirmed FALTA is a real transition: its snapshot (the state AT the fall instant) is queued for
+   // the visual line. It goes to the FRONT: the snapshots confirmed between the fall and this
+   // confirmation (the ATS transfer and anything else that settled during the grace window) were already
+   // appended, so pushing at the back would invert the chronological order and leave the chat's LAST line
+   // showing the fall state instead of the current one (measured 09/12/2026).
+   enqueueVisualFront(redeFailState);
    saveState();
 }
 
@@ -1218,6 +1226,23 @@ void enqueueVisual(const PowerState &s) {
 
    saveState();
 }
+
+// Queues a BACK-DATED snapshot (the FALTA snapshot, whose instant precedes what is already queued) at
+// the FRONT, keeping the chronological order and, therefore, the CURRENT state as the LAST line sent.
+// The same suppression of a duplicate of the last line sent applies when nothing else is pending.
+void enqueueVisualFront(const PowerState &s) {
+   if (persisted.visualQueue.empty() && visualStateKnown && samePowerState(s, lastVisualState)) {
+      return;
+   }
+
+   if (!persisted.visualQueue.pushFront(s)) {
+      Serial.printf("[%lu] TG: fila visual cheia; snapshot da queda coalescido (dropped=%u)\n", static_cast<unsigned long>(millis()),
+                    static_cast<unsigned>(persisted.visualQueue.dropped));
+   }
+
+   saveState();
+}
+
 
 // One line with the four LEDs, in the fixed order: rede disponivel, alimentacao pela rede, offgrid,
 // gerador. A dim signal is the white circle, a single ASCII space between them, no text, no labels,

@@ -718,6 +718,43 @@ void testVisualQueue() {
    EXPECT(!q.push(makeState(true, false, false, true))); // full -> false (logged by the caller)
    EXPECT(q.count == VISUAL_QUEUE_CAP);
    EXPECT(q.dropped == 1);
+
+   // -------------------------------------------------------------------------------------------
+   // Back-dated snapshot: the FALTA snapshot is captured at the fall instant but only confirmed
+   // REDE_FAIL_GRACE_MS later, when the states the ATS settled in between are already queued. It must
+   // be pushed at the FRONT, otherwise the chat's LAST line shows the fall state instead of the
+   // CURRENT one (measured 09/12/2026: the last line said alim_rede=1 while only the offgrid LED was
+   // on, because the fall snapshot was appended after the newer states).
+   // -------------------------------------------------------------------------------------------
+   q.clear();
+
+   const PowerState fallSnapshot = makeState(false, true, false, false); // fall instant: grid gone, still on the grid feed
+   const PowerState settled      = makeState(false, false, false, false); // ATS transferred, nothing settled yet
+   const PowerState currentState = makeState(false, false, true, false);  // CURRENT: only the offgrid LED on
+
+   EXPECT(q.push(settled)); // confirmed between the fall and the FALTA confirmation
+   EXPECT(q.push(currentState));
+   EXPECT(q.pushFront(fallSnapshot));
+
+   EXPECT(q.count == 3);
+   EXPECT_STATE(*q.front(), false, true, false, false); // fall snapshot first: chronological order
+   q.pop();
+   EXPECT_STATE(*q.front(), false, false, false, false);
+   q.pop();
+   EXPECT_STATE(*q.front(), false, false, true, false); // the CURRENT state is the LAST line sent
+   q.pop();
+   EXPECT(q.empty());
+
+   // A saturated queue REFUSES the back-dated snapshot instead of sacrificing the CURRENT state.
+   for (uint8_t i = 0; i < VISUAL_QUEUE_CAP; ++i) {
+      EXPECT(q.push(currentState));
+   }
+   EXPECT(q.dropped == 0);
+
+   EXPECT(!q.pushFront(fallSnapshot)); // full -> false (logged by the caller)
+   EXPECT(q.count == VISUAL_QUEUE_CAP);
+   EXPECT(q.dropped == 1);
+   EXPECT_STATE(*q.front(), false, false, true, false); // the queue was left untouched
 }
 
 // ---------------------------------------------------------------------------------------------

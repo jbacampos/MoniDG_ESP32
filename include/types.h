@@ -159,6 +159,27 @@ struct VisualQueue {
       return ok;
    }
 
+   // Inserts one BACK-DATED snapshot at the FRONT, so the chronological order this queue promises is
+   // kept when a snapshot is captured at an instant that PRECEDES the ones already queued. That is the
+   // FALTA case: its snapshot is taken at the fall instant but only confirmed after the grace window
+   // (REDE_FAIL_GRACE_MS), by which time later transitions are already queued. Appending it would
+   // invert the order and leave the chat's LAST line showing the fall state instead of the current one
+   // (measured 09/12/2026: the last line said alim_rede=1 while only the offgrid LED was on).
+   //
+   // When the queue is already at capacity the snapshot is REFUSED (false, counted in `dropped`): the
+   // CURRENT state, which is the tail, is the one that must never be sacrificed.
+   bool pushFront(const PowerState &s) {
+      if (count == VISUAL_QUEUE_CAP) {
+         ++dropped;
+         return false;
+      }
+
+      head = static_cast<uint8_t>((head + VISUAL_QUEUE_CAP - 1) % VISUAL_QUEUE_CAP);
+      items[head] = s;
+      ++count;
+      return true;
+   }
+
    void pop() {
       if (count == 0) {
          return;
