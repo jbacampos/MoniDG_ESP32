@@ -33,7 +33,7 @@ Convencoes desta lista:
 | Cenario | Como verificar | Resultado |
 |---|---|---|
 | Wi-Fi sem SSID | `TEST_MODE` com SSID inexistente | **PROVADO** (Etapa 8) - `NO_SSID_AVAIL`, retry sem travar o loop |
-| Wi-Fi cai e volta | desligar AP / afastar placa | **PROVADO em evento real (09/12 07:44-08:00)** - 2 quedas (`REDE: sem conexao`), reconexao em 4,6 s e 10,5 s, aquisicao continua, `gaps=0` |
+| Wi-Fi cai e volta | desligar AP / afastar placa | **PROVADO** (evento real 09/12 07:44-08:00 e ensaio 09/12 09:17-10:08) - no ensaio: **4 quedas** de 0,2 / 199,8 / 101,9 / 52,9 s, 3 diagnosticos `NO_SSID_AVAIL ip=0.0.0.0`, retry de 10 s sem travar o loop (pior intervalo **11,9 s**, na borda da reconexao), `REDE: conectado` automatico em todas, nenhum reboot, `gaps=0` |
 | ThingsBoard fora do ar | host/porta inalcancavel | **PROVADO em evento real (09/12)** - DNS de `mqtt.datalog.top` falhou 3x, backoff **10 -> 20 -> 40 s**, reconectou em 2,25 s quando a rede voltou |
 | Telegram fora do ar | token/host invalido em build de bancada | **PROVADO em evento real (09/12)** - 5 `CONNECT_FAIL` (`start_ssl_client: -1`, ~2 s cada), recuperados no ciclo seguinte, nenhum comando perdido |
 | GitHub sem release | repositorio sem release | **PROVADO** (404 -> `Unknown`, nada instalado) |
@@ -47,7 +47,7 @@ Convencoes desta lista:
 | Horario/NTP e janela de sessao | Etapa 7 (democao, mesma sessao, fila pre-sync ao ms) | **PROVADO** |
 | Aviso de boot (Model B) | ids 811..896, retencao e linha `OTA: tentativa falhou` | **PROVADO** |
 | FALTA/RETORNO com carencia | 15 s de carencia mantendo o instante original | **PROVADO** (Etapa 11) |
-| Stickers e linha visual de LEDs | `fallSticker`, `retSticker`, `visualFila` no `TG estado` | **PROVADO** |
+| Stickers e linha visual de LEDs | `fallSticker`, `retSticker`, `visualFila` no `TG estado` | **PROVADO** - FALTA/RETORNO com stickers e linha visual em ordem (09/12); a linha visual passou a fechar sempre no **estado atual** (correcao F7 da secao 8, `id=985` no reteste) |
 | `/s` e `/reboot` | comandos reais no chat de teste | **PROVADO** |
 | `/ota` | 1.6.1 -> 1.7.0 (Telegram) e 1.7.0 -> 1.7.1 (GitHub) | **PROVADO** |
 
@@ -89,11 +89,13 @@ Executavel sem depender de mim: **`docs/ETAPA13_ROTEIRO_BANCADA.md`** (passo a p
 resultado esperado e como reverter). Ferramentas de apoio: `tools/captura_serial.ps1` (captura a serial
 por N segundos, com `-Reset` opcional) e `tools/analisa_ensaio.ps1` (extrai as metricas de um log).
 
-1. Publicar a release **v1.7.2** com o asset `dist/MoniDG.bin` (nome exato) e conferir com `/ota`.
-2. Internet fora do ar (ThingsBoard + Telegram) - roteiro, Fase 3.
-3. Wi-Fi fora do ar - roteiro, Fase 4.
-4. Queda de energia deliberada - roteiro, Fase 5.
-5. Regressao de comandos e entradas - roteiro, Fase 6.
+1. Publicar a release **v1.7.3** com o asset `dist/MoniDG.bin` (nome exato, **1.064.912 B**) e conferir com
+   `/ota` - **PENDENTE**.
+2. Internet fora do ar (ThingsBoard + Telegram) - **EXECUTADO** em 09/12 08:24-08:39 (`cap_sem_internet.txt`);
+   resta o achado **F6** (poll do Telegram) e a cobertura de fila/FALTA atrasada descrita na secao 8.
+3. Wi-Fi fora do ar - **EXECUTADO** em 09/12 09:17-10:08 (`cap_sem_wifi.txt`), com 4 quedas e fila offline.
+4. Queda de energia deliberada - roteiro, Fase 5 - **PENDENTE**.
+5. Regressao de comandos e entradas - **EXECUTADO** em 09/12 08:57-09:04 (`cap_regressao.txt`).
 ## 7. Achados do evento real de 09/12 (queda de energia + queda de rede)
 
 Log: `%TEMP%\cap_*.txt` (900 s, 07:44:26 -> 07:59:29). Boot #24 (`POWERON_RESET`, sessao anterior de
@@ -131,5 +133,48 @@ Evidencia:
   `[E][vfs]`. Usado no boot de `tb_queue` e de `state_store`.
 - **Evidencia**: boot com **0 linhas `[E]`** (antes: 2 por boot), mantendo `BOOT: registro #N`, aviso de
   boot, drenagem da fila (`head=0,1,2 ok=1`) e TB conectado em 1,9 s.
+
+## 8. Achados dos ensaios de indisponibilidade e da linha visual (09/12/2026)
+
+Logs: `%TEMP%\cap_sem_internet.txt` (08:24:05 -> 08:39:09), `%TEMP%\cap_sem_wifi.txt`
+(09:17:19 -> 10:08:47, tres capturas: a primeira sem evento, a segunda com 3 eventos e o **reteste** com a
+correcao de F7) e `%TEMP%\cap_regressao.txt` (08:57:23 -> 09:04).
+
+| # | Achado | Severidade | Situacao |
+|---|---|---|---|
+| F6 | **O poll do Telegram nao tem "falha lenta"**: com Wi-Fi de pe e DNS morto, cada `getUpdates` custa ~14,0 s (o `hostByName()` espera o timeout do lwIP) e continua tentando a cada 20 s - nao recebe o salto ao teto que o TB ganhou em F1. Medido: 9 falhas (98,4 s) + 4 falhas de TB (55,7 s) = **~154 s de loop cego em ~273 s (56 %)**, pior intervalo **28.118 ms**. | P2 | aberto - sugestao: reusar a politica de `include/tb_backoff.h` no intervalo do poll |
+| F7 | **A linha visual de LEDs fechava no estado errado**: o snapshot da queda entrava na fila so na confirmacao da FALTA (15 s depois) e **pelo fim**, atras dos estados que o ATS ja tinha estabilizado. A linha mais antiga saia por ultimo e o chat terminava mostrando o instante da queda (`id=969`, `alim_rede=1`) em vez do estado atual (so o LED do offgrid). No 1o evento o mesmo mecanismo saturou a fila e um estado real ("tudo desligado") foi coalescido (`perdidos=1`). | **P2** | **RESOLVIDO na 1.7.3** - ver abaixo |
+| F8 | Com a fila cheia, o snapshot retro-datado e' recusado (`pushFront` devolve falso e incrementa `dropped`), preservando o estado atual; num burst maior que 8 transicoes **algo** e' coalescido (agora o "flash" da queda, nunca o estado atual). | P3 | comportamento documentado |
+| F9 | Na borda de uma queda de Wi-Fi o `WiFi.status()` voltou a `CONNECTED` por um instante: um `TB: connect` passou (`ok=1`, 2,1 s) e o `getUpdates` seguinte morreu **dentro do handshake** (`start_ssl_client: -76`) custando **9,7 s** - o pior intervalo do ensaio (**11,9 s**) veio dai, nao da queda em si. | P3 | aberto - limite conhecido do core 2.0.17 (o `connect()` nao tem timeout) |
+| F10 | `[E][ssl_client.cpp:37] ... (-76) UNKNOWN ERROR CODE (004C)` a **cada** perda de link (8x no ensaio de Wi-Fi, 2x no de internet). Ruido do TLS em socket morto; as conexoes seguintes sao recriadas e voltam a `ok=1`. | P3 | aberto - opcional fechar os clientes TLS na borda `REDE: sem conexao` |
+| F11 | Nos ensaios, os pares FALTA+RETORNO que aconteceram **inteiros dentro** da queda de Wi-Fi nao geraram mensagem no chat (o estado final coincidia com o ultimo notificado). So o evento que continuou em falta depois da volta gerou FALTA (sticker `965`, texto `966`). | decisao | a confirmar: hoje protege contra ruido, mas o operador nao ve a FALTA no chat |
+| F3 | `E (...) wifi:sta is connecting, return error` + `[E][WiFiSTA.cpp:278] begin(): connect failed!` confirmados nos dois ensaios (2-3 linhas por queda, ~21 tentativas reais). Nao atrapalha a reconexao. | P3 | aberto - opcional |
+
+**Cobertura finalmente provada neste ensaio**: fila de telemetria crescendo com a rede fora
+(`pending.bin` de `4 B (0 reg)` -> `148 B (9 reg)`) e drenando na volta (`publishPending head=0..8 ok=1`,
+`pending.bin=4 B (0 reg)`), sempre com `gaps=0`; e reconexao de Wi-Fi 4x sem reiniciar a placa.
+
+### Correcao de F7 (linha visual em ordem cronologica)
+
+- `include/types.h`: `VisualQueue::pushFront()` insere um snapshot **retro-datado** no inicio da fila. Com
+  a fila cheia ele e' **recusado** (falso, contado em `dropped`): quem nunca pode ser sacrificado e' o
+  estado atual, que e' o fim da fila.
+- `src/main.cpp`: `enqueueVisualFront()` (mesma supressao de duplicata de `enqueueVisual()`) e
+  `serviceRedeFailGrace()` passa a usa-la; log novo
+  `TG: fila visual cheia; snapshot da queda coalescido (dropped=N)`.
+- **Harness**: `testVisualQueue()` +21 verificacoes - **577 verificacoes, 0 falhas**.
+- **Hardware (09/12 10:01-10:08, build 1.7.3)**: `snapshot da queda coalescido (dropped=4)` e a fila
+  drenou em ordem (`id=979..985`), **terminando em `rede=0 alim_rede=0 offgrid=1 gerador=0`** (o chat fecha
+  no estado atual); as transicoes seguintes (`986`, `989`) mantiveram a ordem.
+- Build: `SUCCESS`, 0 warnings, Flash 1.058.329 B (67,3%), RAM 50.712 B (15,5%); `dist/MoniDG.bin` =
+  **1.064.912 B**.
+
+### Pendencias que sobraram deste ensaio
+
+1. Publicar a release **v1.7.3** e conferir `/ota` (Fase 1 do roteiro).
+2. F6: backoff lento no poll do Telegram (P2).
+3. F11: decidir se FALTA+RETORNO dentro de uma queda de rede deve aparecer no chat.
+4. Fase 5 (queda de energia deliberada) continua pendente.
+
 
 

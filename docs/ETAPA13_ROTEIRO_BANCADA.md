@@ -27,21 +27,23 @@ Ferramentas criadas para este roteiro:
 cd "D:\João\OneDrive\Documentos\Arduino\MoniDG_ESP32"
 git status --porcelain              # tem que estar vazio
 git log --oneline -1                # c25c6e3 (ou mais novo)
-Get-Item dist\MoniDG.bin            # 1.064.432 B - binario pronto para publicar
+Get-Item dist\MoniDG.bin            # 1.064.912 B - binario pronto para publicar
 Test-Path "$env:TEMP\soak_e13.done" # True = ensaio terminou
 ```
 
-**Anotar**: versao instalada na placa (mande `/s` no chat: deve dizer `Versao: 1.7.2`).
+**Anotar**: versao instalada na placa (mande `/s` no chat: deve dizer `Versao: 1.7.3`).
 
 ---
 
-## Fase 1 - Publicar a release v1.7.2 (10 min, no site do GitHub)
+## Fase 1 - Publicar a release v1.7.3 (10 min, no site do GitHub)
 
 1. Abra `https://github.com/jbacampos/MoniDG_ESP32/releases/new`.
-2. **Tag**: `v1.7.2` (criar a tag no publish, target `main`).
-3. **Titulo**: `MoniDG 1.7.2 - OTA corrigido (Accept do asset)`.
-4. **Descricao** (sugestao): correcao do download do asset da API (`Accept: application/octet-stream`)
-   e fallback para o endpoint estavel; renomeacao `TELEGRAM_REPO_TOKEN` -> `GITHUB_OTA_TOKEN`.
+2. **Tag**: `v1.7.3` (criar a tag no publish, target `main`).
+3. **Titulo**: `MoniDG 1.7.3 - linha visual de LEDs sempre no estado atual`.
+4. **Descricao** (sugestao): correcao da ordem da linha visual de LEDs (o snapshot da FALTA, capturado no
+   instante da queda e confirmado 15 s depois, passa a entrar no **inicio** da fila - antes ele entrava no
+   fim e o chat terminava mostrando o estado do instante da queda em vez do atual); com a fila cheia o
+   snapshot retro-datado e' descartado e o estado atual nunca e' perdido.
 5. **Anexe o arquivo** `dist\MoniDG.bin` - o nome do anexo tem que ser **exatamente `MoniDG.bin`**.
 6. Marque **Set as the latest release**. **Nao** deixe como *draft* nem marque *pre-release* (o firmware
    ignora os dois).
@@ -55,15 +57,15 @@ $r = Invoke-RestMethod 'https://api.github.com/repos/jbacampos/MoniDG_ESP32/rele
 $r.assets | ForEach-Object { "$($_.name) = $($_.size) B" }
 ```
 
-**Esperado**: `tag=v1.7.2 draft=False prerelease=False` e `MoniDG.bin = 1064432 B`.
+**Esperado**: `tag=v1.7.3 draft=False prerelease=False` e `MoniDG.bin = 1064912 B`.
 
 > Opcional e recomendado: **apague o asset da v1.7.1** (ou a release inteira). Aquela imagem nao tem a
 > correcao do `Accept` e, se for instalada, deixa o aparelho sem conseguir baixar atualizacoes futuras.
 
 **Teste no aparelho**: mande `/ota` no chat.
 
-**Esperado**: `MoniDG já está atualizado.` / `Versão: 1.7.2` - **sem** reiniciar (a placa ja esta na
-1.7.2). Se aparecer "Nova versao disponivel", a tag publicada esta a frente da versao gravada: regrave
+**Esperado**: `MoniDG já está atualizado.` / `Versão: 1.7.3` - **sem** reiniciar (a placa ja esta na
+1.7.3). Se aparecer "Nova versao disponivel", a tag publicada esta a frente da versao gravada: regrave
 `dist\MoniDG.bin` por USB e repita.
 
 ## Fase 2 - Fechar o ensaio de 2 h e extrair as metricas (5 min)
@@ -181,9 +183,9 @@ Com a captura aberta (`.\tools\captura_serial.ps1 -Seconds 900 -Out "$env:TEMP\c
 
 | Acao | Esperado |
 |---|---|
-| `/s` no chat | mensagem com `Versao: 1.7.2`, `Hora`, `Estado: rede=.. alim=.. offgrid=.. gerador=..` |
+| `/s` no chat | mensagem com `Versao: 1.7.3`, `Hora`, `Estado: rede=.. alim=.. offgrid=.. gerador=..` |
 | `/reboot` no chat | aviso "Comando /reboot recebido", reinicia **uma vez** e nao repete o comando |
-| `/ota` no chat | `MoniDG já está atualizado. Versão: 1.7.2`, sem reiniciar |
+| `/ota` no chat | `MoniDG já está atualizado. Versão: 1.7.3`, sem reiniciar |
 | Jumper GPIO25 -> 3V3 por **10 s** e soltar | **nada** no Telegram (carencia de 15 s) e nenhum LED de FALTA |
 | Jumper GPIO25 -> 3V3 por **40 s** | aviso **FALTA** com o **instante do inicio** (nao o do fim) e sticker de falta |
 | Soltar o jumper | aviso **RETORNO** e linha visual de LEDs; `TG estado` mostra `fallSticker`/`retSticker` novos |
@@ -228,7 +230,7 @@ Com a captura aberta (`.\tools\captura_serial.ps1 -Seconds 900 -Out "$env:TEMP\c
 
 | Situacao | Reversao |
 |---|---|
-| Gravou um build de teste e quer o oficial | `pio run -t upload` (o firmware do repo, 1.7.2) |
+| Gravou um build de teste e quer o oficial | `pio run -t upload` (o firmware do repo, 1.7.3) |
 | Alterou `include\secrets.h` | `Copy-Item include\secrets.h.bak include\secrets.h` (faca o `.bak` antes) |
 | Quer conferir o que mudou | `git status` / `git diff` |
 | Liberar a porta serial | fechar a janela da captura, ou `Stop-Process -Id <pid>` |
@@ -238,11 +240,11 @@ Com a captura aberta (`.\tools\captura_serial.ps1 -Seconds 900 -Out "$env:TEMP\c
 
 | Data | Fase | Resultado | Observacoes |
 |---|---|---|---|
-| | 1 - release v1.7.2 publicada | | |
-| | 2 - ensaio 2 h | | |
-| | 3 - sem internet | | |
-| | 4 - sem Wi-Fi | | |
-| | 5 - queda de energia | | |
-| | 6 - comandos/entradas | | |
+| 09/12 | 1 - release v1.7.3 publicada | **PENDENTE** | asset `dist\MoniDG.bin` = 1.064.912 B, tag `v1.7.3` |
+| 08/12 | 2 - ensaio 2 h | OK | `soak_e13.txt`: 0 reinicios, 332 avisos de atraso, 316 `ok=1` / 3 falhas, `gaps=0` |
+| 09/12 08:24-08:39 | 3 - sem internet | OK | TB salta ao teto (60 s); pior bloqueio **28,1 s** (poll do Telegram, achado F6); recuperou sozinho em 2,8 s, sem reboot, `gaps=0` |
+| 09/12 09:17-10:08 | 4 - sem Wi-Fi | OK | 4 quedas (0,2 / 199,8 / 101,9 / 52,9 s), `NO_SSID_AVAIL`, reconexao automatica, fila 0 -> 9 registros e drenada, `gaps=0` |
+| | 5 - queda de energia | **PENDENTE** | |
+| 09/12 08:57-09:04 | 6 - comandos/entradas | OK | `/s` (933, 947), `/reboot` (boot #30), `/ota` (ja atualizado), carencia de 15 s descartando a queda transitoria, FALTA/RETORNO com stickers 940/941/943/944 |
 
 

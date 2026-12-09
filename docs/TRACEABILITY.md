@@ -881,10 +881,20 @@ Achados (detalhe e severidade em `docs/ETAPA13_CHECKLIST.md`, secao 7):
 - **O loop fica ~9,5 s cego durante as chamadas de rede (TLS)**, o mesmo bloqueio da origem. Com
   amostragem nominal de 100 ms, pulsos mais curtos que isso dentro da janela de bloqueio podem ser
   perdidos - limitacao do conjunto, registrada para o encerramento.
+- **A linha visual de LEDs podia fechar no estado errado** (achado **F7** dos ensaios de 09/12): o snapshot
+  da queda, capturado no instante da falta e confirmado so depois da carencia de 15 s, era enfileirado
+  **pelo fim** da fila, atras dos estados que o ATS ja tinha estabilizado - a ultima mensagem do chat
+  terminava mostrando o instante da queda. **Corrigido na 1.7.3**: `VisualQueue::pushFront()`
+  (`include/types.h`) + `enqueueVisualFront()` (`src/main.cpp`) colocam o snapshot retro-datado no inicio e,
+  com a fila cheia, recusam esse snapshot (`dropped`) em vez do estado atual. Coberto por
+  `testVisualQueue()` (**577 verificacoes, 0 falhas**) e provado em placa no reteste de 09/12 10:01-10:08
+  (`snapshot da queda coalescido (dropped=4)`, fila drenada em ordem ate `id=985` = estado atual).
 - **Pendencias de integracao** (todas executaveis por `docs/ETAPA13_ROTEIRO_BANCADA.md`): publicar a
-  release `v1.7.2` com `dist/MoniDG.bin`; internet fora do ar (ThingsBoard+Telegram+NTP); Wi-Fi fora do
-  ar; queda de energia deliberada; regressao de `/s`, `/reboot`, `/ota` e das entradas com a carencia de
-  15 s.
+  release `v1.7.3` com `dist/MoniDG.bin` (**1.064.912 B**); queda de energia deliberada; e, da secao 8 do
+  checklist, o **backoff lento do poll do Telegram** (F6, P2: 28,1 s de loop cego com a internet fora) e a
+  decisao sobre FALTA+RETORNO coalescidos quando o par acontece inteiro dentro de uma queda de rede (F11).
+  Executados em 09/12/2026: internet fora do ar (08:24-08:39), Wi-Fi fora do ar (09:17-10:08, 4 quedas) e a
+  regressao de `/s`, `/reboot`, `/ota` e das entradas com a carencia de 15 s (08:57-09:04).
 
 
 `src/time_source.cpp`, `src/telegram.cpp`) divergem de proposito e tem os deltas listados por etapa.
