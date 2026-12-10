@@ -1157,23 +1157,22 @@ void testTgTransport() {
    EXPECT(strcmp(tgTransportName(TgTransport::Ambiguous), "AMBIGUO") == 0);
    EXPECT(strcmp(tgTransportName(TgTransport::NotSent), "NAO_ENVIADO") == 0);
 
-   // Faixa de LEDs: com mensagem-ancora a atualizacao e' EDICAO (idempotente); sem ancora, cria a unica
-   // faixa da sessao.
-   EXPECT(visualPublishStep(true) == VisualPublishStep::Edit);
-   EXPECT(visualPublishStep(false) == VisualPublishStep::Create);
-
-   // Vereditos da edicao: "editada" e "ja' estava assim" contam como aplicados; a mensagem inexistente
-   // perde a ancora (a faixa e' recriada) e a falha transitoria e' apenas repetida, sem criar mensagem.
-   EXPECT(tgEditOutcome(TgEditVerdict::Edited) == TgEditOutcome::Applied);
-   EXPECT(tgEditOutcome(TgEditVerdict::AlreadyText) == TgEditOutcome::Applied);
-   EXPECT(tgEditOutcome(TgEditVerdict::Gone) == TgEditOutcome::Lost);
-   EXPECT(tgEditOutcome(TgEditVerdict::Failed) == TgEditOutcome::Retry);
+   // Retrocesso de 11/12/2026: a faixa NAO e' mais uma edicao da mensagem-ancora (uma edicao nao notifica o
+   // grupo). Cada transicao publica uma mensagem nova, e o que decide o destino da fila e' o veredito do
+   // transporte: publicada, ambigua (conta como publicada, para nao duplicar), transitoria (repete) ou fatal.
+   EXPECT(visualBandOutcome(true, TgTransport::Confirmed, false) == VisualBandOutcome::Published);
+   EXPECT(visualBandOutcome(true, TgTransport::Ambiguous, false) == VisualBandOutcome::Published);
+   EXPECT(visualBandOutcome(false, TgTransport::Ambiguous, false) == VisualBandOutcome::Ambiguous);
+   EXPECT(visualBandOutcome(false, TgTransport::NotSent, false) == VisualBandOutcome::Retry);
+   EXPECT(visualBandOutcome(false, TgTransport::Confirmed, false) == VisualBandOutcome::Retry);
+   EXPECT(visualBandOutcome(false, TgTransport::NotSent, true) == VisualBandOutcome::Abandon);
+   EXPECT(visualBandOutcome(false, TgTransport::Confirmed, true) == VisualBandOutcome::Abandon);
 }
 
 // ---------------------------------------------------------------------------------------------
-// Achado F35 (10/12/2026): a faixa de estado viaja no FIM da mensagem que a carrega. O aviso FALTA/RETORNO
-// e a faixa viram UMA mensagem (composicao), a faixa sozinha e' a mensagem propria (faixa avulsa) e a
-// ancora so' e' reeditable quando o texto-base dela e' conhecido.
+// Achado F35 (10/12/2026) + retrocesso de 11/12/2026: a faixa de estado viaja no FIM do texto do aviso
+// FALTA/RETORNO (uma mensagem so', com o estado do INSTANTE da composicao) e, fora do aviso, e' uma mensagem
+// propria por transicao. Nao existe mais mensagem-ancora a reeditar.
 // ---------------------------------------------------------------------------------------------
 void testVisualBand() {
    char band[VISUAL_BAND_MAX];
@@ -1191,27 +1190,14 @@ void testVisualBand() {
    EXPECT(strncmp(text, "FALTOU LUZ!\n", 12) == 0);
    EXPECT(strstr(text, band) == (text + 12)); // a faixa e' exatamente o resto da mensagem
 
-   // Sem texto-base: a mensagem e' so' a faixa (faixa avulsa).
+   // Sem texto-base: a mensagem e' so' a faixa (mensagem propria da transicao).
    composeVisualText("", band, text, sizeof(text));
    EXPECT(strcmp(text, band) == 0);
    composeVisualText(nullptr, band, text, sizeof(text));
    EXPECT(strcmp(text, band) == 0);
 
-   // Ancora reeditable: faixa avulsa sempre; aviso so' quando o texto-base foi guardado.
-   EXPECT(!visualCarrierUsable(0, VISUAL_CARRIER_STANDALONE, ""));
-   EXPECT(!visualCarrierUsable(-3, VISUAL_CARRIER_ALERT, "FALTOU LUZ!"));
-   EXPECT(visualCarrierUsable(7, VISUAL_CARRIER_STANDALONE, ""));
-   EXPECT(visualCarrierUsable(7, VISUAL_CARRIER_ALERT, "FALTOU LUZ!"));
-   EXPECT(!visualCarrierUsable(7, VISUAL_CARRIER_ALERT, ""));
-   EXPECT(!visualCarrierUsable(7, VISUAL_CARRIER_NONE, "FALTOU LUZ!")); // base sem tipo: nao arrisca
-   // Imagem de firmware anterior ao F35: o id era uma mensagem so' com os LEDs (vale como avulsa).
-   EXPECT(visualCarrierUsable(7, VISUAL_CARRIER_NONE, ""));
-
-   // -------------------------------------------------------------------------------------------
-   // Achado F36 (10/12/2026): o aviso de BOOT tambem carrega a faixa no FIM, portanto ele e' a
-   // mensagem-ancora da faixa desde o inicio da sessao. O texto-base do banner de bancada tem de caber em
-   // VISUAL_CARRIER_BASE_MAX sem truncar a composicao (base + '\n' + faixa).
-   // -------------------------------------------------------------------------------------------
+   // O texto-base do banner de bancada tem de caber em VISUAL_CARRIER_BASE_MAX sem truncar a composicao
+   // (base + '\n' + faixa): o aviso de boot tambem leva a faixa no fim.
    char bootBase[VISUAL_CARRIER_BASE_MAX];
    memset(bootBase, 'B', sizeof(bootBase) - 1);
    bootBase[sizeof(bootBase) - 1] = '\0';
@@ -1221,21 +1207,32 @@ void testVisualBand() {
    EXPECT(strlen(text) == (VISUAL_CARRIER_BASE_MAX - 1) + 1 + strlen(band));
    EXPECT(strcmp(text + VISUAL_CARRIER_BASE_MAX, band) == 0); // a faixa fecha a mensagem do aviso
 
-   // A faixa AVULSA anterior fica redundante quando OUTRA mensagem passa a carregar a faixa e entra na
-   // exclusao adiada. Faixa dentro de um aviso e' historico; id sem tipo pode ser de outro chat (a imagem
-   // anterior ao F35) e nao e' apagado.
-   EXPECT(visualSupersededStandalone(120, VISUAL_CARRIER_STANDALONE, 121));
-   EXPECT(!visualSupersededStandalone(120, VISUAL_CARRIER_ALERT, 121));
-   EXPECT(!visualSupersededStandalone(120, VISUAL_CARRIER_NONE, 121));
-   EXPECT(!visualSupersededStandalone(120, VISUAL_CARRIER_STANDALONE, 120)); // a propria mensagem
-   EXPECT(!visualSupersededStandalone(0, VISUAL_CARRIER_STANDALONE, 121));
-
    // O espelho do chat (RAM) precisa acompanhar a faixa publicada DENTRO do aviso: depois do aviso o espelho
-   // e' o estado daquela faixa. Se ele ficasse no estado da ultima faixa avulsa, uma transicao que voltasse
+   // e' o estado daquela faixa. Se ele ficasse no estado de uma faixa anterior, uma transicao que voltasse
    // exatamente aquele estado seria descartada como duplicata e a faixa do aviso ficaria velha - o defeito
    // medido no ultimo RETORNO do ensaio de 10/12/2026.
    EXPECT(visualEnqueuePlan(true, true, false, false, false) == VisualEnqueuePlan::Append); // espelho atualizado
    EXPECT(visualEnqueuePlan(true, true, true, false, false) == VisualEnqueuePlan::Skip);    // espelho velho: descartaria
+
+   // -------------------------------------------------------------------------------------------
+   // Janela de coalescencia (requisito 2 do retrocesso): "offgrid desliga no segundo 0" e "gerador entra no
+   // segundo 2" produzem UMA faixa, com o estado final. Enquanto a ultima transicao for recente, a faixa
+   // espera; depois da janela ela sai. Overflow-safe (a conta e' feita em int32).
+   // -------------------------------------------------------------------------------------------
+   const uint32_t window = 2000;
+
+   EXPECT(!visualBandQuietElapsed(0, 0, window));      // a transicao acabou de entrar
+   EXPECT(!visualBandQuietElapsed(1999, 0, window));   // ainda dentro da janela
+   EXPECT(visualBandQuietElapsed(2000, 0, window));    // janela vencida: publica
+   EXPECT(visualBandQuietElapsed(5000, 0, window));
+   EXPECT(!visualBandQuietElapsed(3000, 2000, window)); // uma segunda transicao reinicia a janela
+   EXPECT(visualBandQuietElapsed(4000, 2000, window));
+   EXPECT(visualBandQuietElapsed(10, 0, 0));            // janela 0: publica na hora
+   // Perto do rollover de millis(): a subtracao em int32 continua respondendo certo.
+   // lastQueuedAt = 0xFFFFFF00 + 2000 ms cai em 0x6D0 (depois de zerar).
+   EXPECT(!visualBandQuietElapsed(0xFFFFFF00UL, 0xFFFFFE00UL, window));
+   EXPECT(!visualBandQuietElapsed(0x00000100UL, 0xFFFFFF00UL, window)); // antes do prazo 0x6D0
+   EXPECT(visualBandQuietElapsed(0x00001000UL, 0xFFFFFF00UL, window));   // depois do prazo
 }
 
 // ---------------------------------------------------------------------------------------------

@@ -62,43 +62,8 @@ inline const char *tgTransportName(TgTransport t) {
    return "NAO_ENVIADO";
 }
 
-// Veredito de uma EDICAO de mensagem, espelhando Telegram::EditResult sem depender de <Arduino.h> (o
-// harness host nao compila a camada de rede).
-enum class TgEditVerdict : uint8_t { Edited, AlreadyText, Gone, Failed };
+// Nota (retrocesso de 11/12/2026): a faixa de estado NAO e' mais publicada como EDICAO de uma
+// mensagem-ancora - uma edicao nao notifica o grupo. Ver include/tg_maint.h (VisualBandOutcome) e
+// docs/ETAPA13_CHECKLIST.md secao 20. A unica edicao que restou no firmware e' a reducao dos 36 h do aviso
+// FALTA/RETORNO (achados F29/F35), feita por main.cpp::stickerAttemptEdit sobre Telegram::EditResult.
 
-// O que a edicao significa para a mensagem-ancora do espelho de estado.
-enum class TgEditOutcome : uint8_t {
-   Applied, // o chat ja' mostra o texto novo (editada agora ou ja' estava assim)
-   Lost,    // a mensagem-ancora nao existe mais: e' preciso criar outra
-   Retry    // falha transitoria (transporte, 5xx, 429): a fila e' mantida para depois
-};
-
-inline TgEditOutcome tgEditOutcome(TgEditVerdict v) {
-   switch (v) {
-      case TgEditVerdict::Edited:
-      case TgEditVerdict::AlreadyText:
-         return TgEditOutcome::Applied;
-      case TgEditVerdict::Gone:
-         return TgEditOutcome::Lost;
-      case TgEditVerdict::Failed:
-         break;
-   }
-
-   return TgEditOutcome::Retry;
-}
-
-// Como o espelho de estado (faixa dos LEDs) entra no chat sem duplicar mensagem (achado F34).
-//
-// Enquanto existir a mensagem-ancora desta sessao, TODA atualizacao e' uma edicao: repetir uma edicao
-// depois de um resultado ambiguo e' seguro (o chat continua com uma unica faixa, no mesmo lugar). Criar
-// outra mensagem so' quando nao ha' ancora (a primeira faixa depois do boot ou uma ancora perdida) - e no
-// modelo antigo ("envia nova + apaga a anterior") cada timeout deixava uma faixa orfa no chat.
-enum class VisualPublishStep : uint8_t {
-   Edit,   // atualiza a faixa existente (idempotente)
-   Create, // nao ha' ancora valida: cria a unica faixa desta sessao
-   Retry   // falha transitoria: mantem a fila e tenta depois
-};
-
-inline VisualPublishStep visualPublishStep(bool anchorKnown) {
-   return anchorKnown ? VisualPublishStep::Edit : VisualPublishStep::Create;
-}

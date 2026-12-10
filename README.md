@@ -367,12 +367,13 @@ g++ -std=c++1z -Wall -Wextra -Iinclude test/host/test_logic.cpp -o test/host/tes
 .\test\host\test_logic.exe
 ```
 
-Resultado atual: **829 verificacoes, 0 falhas** (545 da linha de base + 11 do backoff do MQTT + 21 da fila
+Resultado atual: **1022 verificacoes, 0 falhas** (545 da linha de base + 11 do backoff do MQTT + 21 da fila
 visual + 16 do poll do Telegram + 15 dos retries da notificacao + 27 da fila de avisos FALTA/RETORNO + 22
 da duracao da queda + 20 do texto longo + 7 do espelho visual de LEDs (snapshot retro-datado e espera pela
-queda) + 13 do parser de comandos (`/ota force`, `/help`) + 8 do `/s` + 15 do `/help`, alem das 26 de
-`testGetUpdatesParsing()` e das 8 migracoes de layout, que so compilam quando `ArduinoJson` esta no
-include path - agora ha `lib_deps` para isso). Comando:
+queda) + 13 do parser de comandos (`/ota force`, `/help`) + 8 do `/s` + 15 do `/help`, + 7 dos vereditos de
+transporte e da publicacao da faixa (`visualBandOutcome`) + 11 da composicao da faixa e da janela de
+coalescencia (`visualBandQuietElapsed`), alem das 26 de `testGetUpdatesParsing()` e das 8 migracoes de layout,
+que so compilam quando `ArduinoJson` esta no include path - agora ha `lib_deps` para isso). Comando:
 
 ```powershell
 $env:PATH = "$env:USERPROFILE\.platformio\packages\toolchain-gccmingw32\bin;" + $env:PATH

@@ -116,13 +116,14 @@ enum BootReason : uint8_t {
    BOOT_REASON_OTA
 };
 
-// FIFO of confirmed electrical transitions awaiting a Telegram visual line.
+// FIFO of confirmed electrical transitions awaiting a Telegram band (the four LEDs).
 //
-// The Telegram visual line is a "current state" mirror, but a burst of transitions (a FALTA
-// followed by a RETORNO inside one text sequence, for instance) must ALL be preserved: the line
-// is sent in chronological order once no FALTA/RETORNO sequence is in flight. The queue is kept
-// small; on overflow the OLDEST snapshot is coalesced away and false is returned so the caller
-// can log it (a pending transition is never discarded silently).
+// Retrocesso de 11/12/2026 (docs/ETAPA13_CHECKLIST.md secao 20): cada transicao confirmada publica uma
+// MENSAGEM PROPRIA com a faixa (uma edicao nao notifica o grupo) e as faixas anteriores ficam no chat. A
+// fila continua sendo PERSISTIDA e o seu conteudo continua sendo o snapshot do instante da transicao (o
+// historico cronologico), mas a faixa publicada e' composta com o estado ATUAL no momento do envio: quando
+// varias transicoes chegam juntas (o ATS comutando), a fila e' limpa depois de publicar e o operador ve o
+// estado final, nunca um estado intermediario que ja' passou.
 //
 // Pure data plus inline helpers, so the same code runs on the target and in the host tests.
 constexpr uint8_t VISUAL_QUEUE_CAP = 8;
@@ -372,17 +373,18 @@ struct StickerEditQueue {
 // safe margin for a longer owner/repo.
 constexpr size_t OTA_ASSET_URL_MAX = 128;
 
-// O que a mensagem que carrega a faixa de estado (os quatro LEDs) e' hoje (achado F35, 10/12/2026).
+// LEGADO (firmware <= 1.7.9, achados F35/F36) - mantido apenas para o layout persistido nao mudar.
 //
-// A faixa e' publicada no FIM da mensagem que a carrega - normalmente o texto do aviso FALTA/RETORNO, que
-// passa a ser uma mensagem so' ("FALTOU LUZ! ..." + faixa). Isso mantem a faixa como a ultima coisa do
-// chat (ordem F16) sem mensagens extras e faz a faixa desaparecer junto com o aviso quando ele e' reduzido
-// aos 36 h (sticker apagado + texto simplificado). Quando nao ha' aviso valido (primeira linha da sessao,
-// ou a ancora foi reduzida/perdida), a faixa e' uma mensagem propria (STANDALONE).
+// Entre a 1.7.8 e a 1.7.9 a faixa de estado era publicada como EDICAO de uma "mensagem-ancora"
+// (normalmente o texto do aviso), e `visualCarrierKind`/`visualCarrierBase` diziam o que reescrever nela.
+// Desde o retrocesso de 11/12/2026 a faixa e' uma MENSAGEM NOVA por transicao (uma edicao nao notifica o
+// grupo), portanto nao ha' nada a reescrever: os dois campos NAO sao mais lidos nem gravados. Eles
+// continuam no struct porque remover bytes do FIM mudaria `sizeof(PersistedState)` e um state.bin de 1.7.9
+// (1636 B) deixaria de ser reconhecido - o aparelho perderia o estado ao atualizar.
 enum VisualCarrierKind : uint8_t {
-   VISUAL_CARRIER_NONE = 0,       // nenhuma mensagem carrega a faixa agora
-   VISUAL_CARRIER_STANDALONE = 1, // mensagem so' com a faixa (sem texto-base)
-   VISUAL_CARRIER_ALERT = 2       // texto de um aviso (FALTA/RETORNO ou de boot), com a faixa no fim
+   VISUAL_CARRIER_NONE = 0,       // legado: nenhuma mensagem carregava a faixa
+   VISUAL_CARRIER_STANDALONE = 1, // legado: mensagem so' com a faixa
+   VISUAL_CARRIER_ALERT = 2       // legado: texto de um aviso (FALTA/RETORNO ou de boot) com a faixa no fim
 };
 
 // Texto-base da mensagem-ancora (sem a faixa). O aviso usa um buffer de 360 B em
@@ -431,10 +433,13 @@ struct PersistedState {
    // automatically on the following boot.
    bool otaRequested = false;
 
-   // Visual state message (the four LEDs). Exactly one visual message is kept in
-   // Telegram: lastVisualMessageId is the current one and visualDeletePendingId is a
-   // previous one whose deletion Telegram has not confirmed yet (retried until it
-   // succeeds). Appended at the END so the offsets of the existing fields are unchanged.
+   // Faixa de estado no chat (os quatro LEDs). Desde o retrocesso de 11/12/2026 cada transicao publica uma
+   // MENSAGEM NOVA com a faixa e as anteriores ficam no chat como historico, portanto:
+   //   - lastVisualMessageId = id da ULTIMA faixa publicada (diagnostico; nenhuma faixa e' editada nem
+   //     apagada por causa dele);
+   //   - visualDeletePendingId = LEGADO: na 1.7.9 era a faixa anterior aguardando exclusao. Virou
+   //     desnecessario (as faixas ficam no chat) e e' descartado no boot com log explicito.
+   // Appended at the END so the offsets of the existing fields are unchanged.
    int32_t lastVisualMessageId = 0;
    int32_t visualDeletePendingId = 0;
 
@@ -508,15 +513,14 @@ struct PersistedState {
    // keep every earlier field offset: o state.bin de 1.7.7 (1244 B) e' um prefixo exato deste layout.
    int32_t retDeletePendingId = 0;
 
-   // --- Appended by firmware 1.7.9 (achado F35: a faixa de estado viaja com o aviso) ---
+   // --- Apendado pela 1.7.9 (achados F35/F36) e LEGADO desde 11/12/2026 ---
    //
-   // A faixa dos LEDs passou a ser o ULTIMO trecho da mensagem que a carrega, para continuar sendo a ultima
-   // coisa do chat (ordem F16). `visualCarrierKind` diz o que e' essa mensagem e `visualCarrierBase` guarda
-   // o texto dela SEM a faixa, para uma transicao poder reeditar o mesmo texto com a faixa nova. So' a
-   // faixa MAIS NOVA e' alterada; as anteriores ficam como historico dentro do aviso respectivo e
-   // desaparecem quando o aviso e' reduzido aos 36 h. Appended at the END (1248 B e' prefixo exato).
-   uint8_t visualCarrierKind = 0; // VisualCarrierKind
-   char visualCarrierBase[VISUAL_CARRIER_BASE_MAX] = {0};
+   // Na 1.7.9 a faixa dos LEDs era o ULTIMO trecho da mensagem-ancora e estes dois campos diziam como
+   // reedita-la (`visualCarrierBase` = o texto SEM a faixa). Com a faixa publicada como mensagem propria por
+   // transicao eles nao sao mais lidos nem gravados; continuam aqui apenas para o state.bin de 1636 B
+   // continuar sendo reconhecido (ver o comentario de VisualCarrierKind).
+   uint8_t visualCarrierKind = 0; // VisualCarrierKind (legado)
+   char visualCarrierBase[VISUAL_CARRIER_BASE_MAX] = {0}; // legado
 };
 
 // Reason of a boot/reboot. The CODE is the STABLE value published (as a NUMBER) to ThingsBoard

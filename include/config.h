@@ -40,7 +40,7 @@ constexpr uint32_t WIFI_RETRY_MS = 10000;
 // identidade da origem, para que o log de bancada seja comparavel ao do ESP8266.
 // -----------------------------------------------------------------------------
 
-constexpr char FIRMWARE_VERSION[] = "1.7.9";
+constexpr char FIRMWARE_VERSION[] = "1.8.0";
 constexpr char DEVICE_ID[] = "DG-01";
 constexpr char FIRMWARE_STAGE[] = "Etapa 12 - OTA (github) e aviso de boot";
 
@@ -211,6 +211,21 @@ constexpr uint32_t TELEGRAM_RESPONSE_BODY_MAX = 16384UL;
 // Espacamento minimo entre o FIM de uma requisicao e o INICIO da proxima quando a conexao TLS
 // persistente vai ser REUSADA. Aplicado apenas no reuso: conexao nova nunca e atrasada. 0 desliga.
 constexpr uint32_t TELEGRAM_REUSE_MIN_GAP_MS = 700;
+
+// Espelho de estado (faixa dos LEDs): cada transicao confirmada publica uma MENSAGEM NOVA.
+//
+// Uma EDICAO de mensagem nao gera notificacao no Telegram, e o operador precisa ser avisado de cada
+// mudanca de estado; por isso a faixa deixou de ser editada no lugar (era o modelo dos achados F34/F35) e
+// voltou a ser uma mensagem por transicao. As faixas anteriores ficam no chat como historico.
+//
+// A janela abaixo e' a coalescencia permitida: transicoes que chegam dentro dela produzem UMA mensagem com
+// o estado final, em vez de duas mensagens quase iguais (ex.: o offgrid desliga e, 2 s depois, o gerador
+// entra - uma faixa com o gerador ligado e' melhor do que duas). 0 desliga a espera.
+constexpr uint32_t VISUAL_BAND_COALESCE_MS = 2000UL;
+
+// false = a faixa notifica o grupo (padrao: a notificacao e' a razao de a faixa ser uma mensagem propria).
+// true  = publica com disable_notification, para quem quiser o espelho silencioso.
+constexpr bool VISUAL_BAND_SILENT = false;
 
 // Politica de retentativa (3 s -> 6 s -> 12 s -> 24 s -> 48 s -> 60 s, teto) e salto ao teto em
 // "falha lenta": as constantes e a funcao pura vivem em include/tg_poll_backoff.h (harness host).

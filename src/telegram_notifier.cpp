@@ -540,9 +540,10 @@ void TelegramNotifier::stepTextFall() {
 
    Serial.printf("[%lu] TG: TEXT_FALL inicio\n", static_cast<unsigned long>(millis()));
 
-   // Achado F35: o texto do aviso leva a faixa de estado no FIM, na MESMA mensagem. Assim a faixa continua
-   // sendo a ultima coisa do chat (ordem F16) sem mensagem extra, e a reducao dos 36 h a remove junto com
-   // o texto antigo.
+   // Achado F35: o texto do aviso leva a faixa de estado no FIM, na MESMA mensagem. A faixa e' composta
+   // AGORA (state_->power), com os estados do instante da composicao - e nao com o snapshot da queda, que
+   // pode ser 15 s mais velho (o aviso so' sai quando a carencia confirma). A mensagem e' uma so', portanto
+   // a faixa continua sendo a ultima coisa dita ao operador sem custar requisicao extra.
    const String base = buildMessage(false);
 
    int32_t textId = 0;
@@ -560,7 +561,7 @@ void TelegramNotifier::stepTextFall() {
    state_->fallMaint.textId = textId;
    buildShortText(false, state_->fallMaint.shortText, sizeof(state_->fallMaint.shortText));
 
-   adoptVisualCarrier(textId, base);
+   adoptVisualBand(textId);
 
    finishSequence(false);
 }
@@ -606,7 +607,8 @@ void TelegramNotifier::stepTextRet() {
    Serial.printf("[%lu] TG: TEXT_RET duracao da queda=%s\n", static_cast<unsigned long>(millis()), hasDuration ? duration : "desconhecida");
 
    // Achado F35: a faixa dos LEDs vai no FIM do texto do RETORNO (uma mensagem so'), inclusive com a
-   // duracao da queda antes dela.
+   // duracao da queda antes dela. Como na FALTA, ela e' composta com o estado do INSTANTE do envio
+   // (state_->power), nao com o estado da queda.
    const String base = buildMessage(true);
 
    int32_t textId = 0;
@@ -639,7 +641,7 @@ void TelegramNotifier::stepTextRet() {
                     static_cast<unsigned>(state_->longTexts.dropped));
    }
 
-   adoptVisualCarrier(textId, base);
+   adoptVisualBand(textId);
 
    finishSequence(true);
 }
@@ -689,30 +691,24 @@ String TelegramNotifier::withVisualBand(const String &base, const PowerState &s)
    return String(text);
 }
 
-void TelegramNotifier::adoptVisualCarrier(int32_t messageId, const String &base) {
+void TelegramNotifier::adoptVisualBand(int32_t messageId) {
    if (messageId <= 0) {
       return;
    }
 
-   // Uma faixa AVULSA anterior (mensagem so' com os LEDs) fica redundante agora que o aviso carrega a faixa:
-   // ela entra na exclusao adiada ja' existente (visualDeletePendingId, resolvida por serviceVisualNotice).
-   // A faixa dentro de um aviso ANTERIOR e' historico do chat: fica ate' a reducao dos 36 h.
-   if (visualSupersededStandalone(state_->lastVisualMessageId, state_->visualCarrierKind, messageId) &&
-       state_->visualDeletePendingId == 0) {
-      state_->visualDeletePendingId = state_->lastVisualMessageId;
-   }
-
+   // Retrocesso de 11/12/2026: esta mensagem passa a ser a ULTIMA faixa do chat e nada mais. Ela nao e'
+   // reeditada por transicoes seguintes (uma edicao nao notifica o grupo) e nenhuma faixa anterior e'
+   // apagada - as faixas ficam no chat como historico. A unica excecao continua sendo a reducao dos 36 h,
+   // que substitui o TEXTO do aviso e leva junto a faixa que viajava nele.
    state_->lastVisualMessageId = messageId;
-   state_->visualCarrierKind = static_cast<uint8_t>(VISUAL_CARRIER_ALERT);
-   snprintf(state_->visualCarrierBase, sizeof(state_->visualCarrierBase), "%s", base.c_str());
 
    // A faixa do aviso mostra o estado ATUAL (foi composta de state_->power ao enviar), portanto tudo o que
-   // estava esperando na fila e' mais VELHO do que o chat ja' mostra: publicar aquilo reescreveria a faixa
+   // estava esperando na fila e' mais VELHO do que o chat ja' mostra: publicar aquilo escreveria uma faixa
    // com um estado que ja' passou (achado F36). O historico cronologico fica nos avisos e no ThingsBoard.
    state_->visualQueue.clear();
 
    // O espelho do chat em main.cpp precisa saber que a linha enviada foi esta (achado F36): sem isso uma
-   // transicao que voltasse ao estado da ultima faixa avulsa seria descartada como duplicata.
+   // transicao que voltasse ao estado da faixa anterior seria descartada como duplicata.
    publishedBand_ = state_->power;
    publishedBandValid_ = true;
 }

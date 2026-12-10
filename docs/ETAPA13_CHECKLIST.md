@@ -682,4 +682,80 @@ Log do ensaio (trecho do defeito 1):
 6. Reducao dos 36 h: o texto simplificado leva a faixa junto e o estado atual e' publicado de novo como faixa
    avulsa (regra 2 do F35, inalterada).
 
+---
+
+## 20. Retrocesso do espelho de estado - a faixa volta a ser uma MENSAGEM por transicao (11/12/2026)
+
+Decisao de produto, depois da bancada da 1.7.9: o modelo do F34c/F35 (publicar a faixa como **edicao** de uma
+mensagem-ancora, para nunca duplicar mensagem) resolveu o problema errado. **O Telegram nao notifica uma
+edicao**, e o operador precisa ser avisado de cada mudanca de estado. O espelho volta a ser uma mensagem nova
+por transicao, com tres regras pedidas:
+
+1. os avisos de queda e retorno continuam com a faixa no fim, mas com os estados do **momento da composicao**
+   (uma queda detectada no segundo 0 e avisada no segundo 15 traz os LEDs do 15);
+2. perder uma transicao quando a proxima chega logo depois e' aceitavel - e' melhor UMA faixa com o estado
+   final do que duas faixas quase iguais (offgrid desliga aos 0 s, gerador entra aos 2 s);
+3. as faixas **ficam no chat**: uma faixa nova nao apaga a anterior. Unica excecao: a reducao dos 36 h, que
+   substitui o texto do aviso antigo e leva junto a faixa que viajava nele (confirmado como aceitavel).
+
+| Item | Como ficou |
+|---|---|
+| Publicacao da faixa | `serviceVisualNotice()` (main.cpp) sempre cria uma mensagem NOVA (`sendText`), com notificacao (`VISUAL_BAND_SILENT = false`). Nao existe mais edicao da faixa nem "mensagem-ancora" |
+| Estado mostrado | `persisted.power` (o ultimo estado confirmado) no instante do envio. A fila visual passou a ser so' o **sinal** de que houve mudanca - o snapshot guardado nela continua sendo o do instante da transicao (historico e ordem cronologica), mas nao e' mais o que se publica |
+| Coalescencia | `visualBandQuietElapsed()` (novo, puro, `include/tg_maint.h`): enquanto a ultima transicao entrou ha' menos de `VISUAL_BAND_COALESCE_MS` (2 s), a faixa espera - a rajada vira uma mensagem com o estado final e o grupo nao e' inundado (limite de 20 msg/min) |
+| Faixa do aviso | `withVisualBand(base, state_->power)` inalterado em forma, agora documentado como "estado do instante da composicao". O aviso de boot tambem continua terminando na faixa (`withBootBand`) |
+| Faixas anteriores | nao sao mais apagadas. `visualSupersededStandalone()` e `visualCarrierUsable()` (puros) foram REMOVIDOS junto com `adoptVisualCarrier`/`clearVisualCarrier`/`editVerdict` |
+| Exclusao herdada | `discardLegacyBandDeletion()` (main.cpp, chamado no `setup()`): um `visualDeletePendingId` de uma imagem 1.7.9 e' apenas **descartado**, com log (`faixa id=N mantida no chat ... exclusao pendente da 1.7.9 descartada`). Nada e' apagado |
+| Reducao dos 36 h | o texto simplificado continua substituindo o aviso e levando a faixa junto. O bloco que **republicava** o estado atual depois da reducao foi removido: republicar criaria uma mensagem (com notificacao) para um estado que nao mudou |
+| Resposta ambigua | `visualBandOutcome()` (novo, puro, `include/tg_maint.h`): `Published` / `Ambiguous` / `Retry` / `Abandon`. Um `AMBIGUO` conta como publicado (o pedido saiu inteiro; repetir criaria uma segunda mensagem igual e nao ha' mais ancora idempotente) e sai no log. `Retry` mantem a fila; `Abandon` marca o boot como sem entrega |
+| Retencao do aviso de boot | INALTERADA (Model B: um aviso no chat). E' a unica exclusao que sobrou no caminho da faixa e ela **funciona** - ver abaixo |
+| Diagnostico | `TG estado` perdeu a coluna `faixa=` (nao ha' mais ancora); `espelho=` e `visualMsg=` (id da ultima faixa publicada) continuam |
+| Camada pura | `TgEditVerdict`/`TgEditOutcome`/`tgEditOutcome`/`VisualPublishStep`/`visualPublishStep` REMOVIDOS de `include/tg_transport.h` (so' a faixa usava; a reducao dos 36 h fala direto com `Telegram::EditResult`) |
+
+### A pergunta da regra 3: as exclusoes antigas funcionam?
+
+Sim, e estao nos registros dos ensaios:
+
+| Ensaio | Evidencia | Veredito |
+|---|---|---|
+| Fase 5 (09/12 10:57) | `notificacao de boot enviada ... id=1001` + `notificacao de boot anterior apagada` (999) | o bot apaga o aviso de boot anterior |
+| Fase 5 (09/12 10:57) | `LEDs enviados ... id=1002` + `LEDs antigos apagados` (1000) | a exclusao da faixa antiga tambem funcionava (modelo antigo) |
+| Etapa 11a (15:13) | `id=812` enviado + `notificacao de boot anterior apagada` (811) | confirmado de novo, com outro id |
+
+Ou seja: **nao e' preciso permissao de administrador** para apagar mensagem que o proprio bot enviou dentro de
+48 h - esse e' o limite da Bot API (`deleteMessage`), e a manutencao dos stickers trabalha em 36 h justamente
+para caber nele. A recusa permanente (`403` / `400 message can't be deleted`) so' aparece para mensagem de outro
+autor ou fora da janela, e ja' e' tratada como `DeleteResult::Impossible` (o id e' descartado e a sequencia
+segue).
+
+O que **nunca** foi exercitado ao vivo e' a manutencao de 36 h (exigiria 36 h de bancada): a politica pura esta'
+coberta por `testStickerPolicy`/`testStickerFlow`, e o caminho de rede usa as mesmas funcoes de delecao/edicao ja'
+provadas nos ensaios acima. Fica registrado como pendencia de bancada longa.
+
+| Item | Valor |
+|---|---|
+| Harness | `testTgTransport()` (vereditos do transporte + `visualBandOutcome`) e `testVisualBand()` (composicao, espelho e a janela `visualBandQuietElapsed`, inclusive perto do rollover de `millis()`) - **1022 verificacoes, 0 falhas** |
+| Build | `SUCCESS`, 0 warnings, Flash 1.070.565 B (68,1%), RAM 51.624 B (15,8%) |
+| Persistencia | `sizeof(PersistedState)` **inalterado em 1636 B** (nenhum campo novo; os campos da ancora viraram legado) |
+| Versao | 1.8.0 (a constante estava em 1.7.9; o retrocesso muda comportamento observavel no chat) |
+
+**Roteiro de bancada (o que observar)**
+
+1. Boot: o aviso termina na faixa; `visualMsg=<id do aviso>`; o aviso de boot ANTERIOR sai
+   (`notificacao de boot anterior apagada`) e **nenhuma** faixa e' apagada.
+2. Cada transicao confirmada gera **uma mensagem nova** com a faixa e **notifica** o grupo
+   (`TG: LEDs enviados ... id=N`), com a faixa anterior preservada logo acima.
+3. Duas transicoes em menos de 2 s: **uma** mensagem, com o estado final.
+4. Queda de ~40 s: `FALTOU LUZ!` + faixa (estados do instante do envio) na mesma bolha; soltar o jumper:
+   `A LUZ VOLTOU!` + `⏳ Duração:` + faixa, e a transicao seguinte publica **outra** mensagem de faixa.
+5. Forcar link ruim ate' um `transporte=AMBIGUO`: aparece o log `resposta AMBIGUA ... (nao sera repetida)` e
+   **nenhuma** segunda faixa igual e' enviada.
+6. `/s`, `/h`, `/reboot`: inalterados. A resposta do `/s` continua com `Estado: rede=..` (relatorio).
+7. `TG estado`: sem `faixa=`; `espelho=` acompanha a ultima faixa publicada.
+
+> Nota de compatibilidade: quem sobe da 1.7.9 para a 1.8.0 mantem o estado (mesmo `sizeof`). O chat continua
+> com as faixas antigas, inclusive as que estavam dentro dos avisos, e a primeira faixa da sessao nova e' a do
+> aviso de boot.
+
+
 
