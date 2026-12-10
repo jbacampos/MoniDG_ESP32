@@ -20,18 +20,42 @@ inline VisualSendKind visualNextSend(bool queueEmpty) {
    return queueEmpty ? VisualSendKind::None : VisualSendKind::RealChange;
 }
 
-// O snapshot da FALTA e' RETRO-DATADO: ele descreve o instante da queda, mas so' e' confirmado depois da
-// carencia (REDE_FAIL_GRACE_MS). Quando a fila ja tem transicoes mais novas esperando, ele entra no
-// INICIO (ordem cronologica, e a ultima linha continua sendo o estado atual).
+// O que fazer com um estado que espera a linha visual (achado F33, 09/12/2026 19:00).
+enum class VisualEnqueuePlan : uint8_t {
+   Skip,   // nada a fazer: a fila esta' vazia e o chat ja' mostra exatamente este estado
+   Append, // entra no FIM da fila (ordem cronologica)
+   Prepend // snapshot RETRO-DATADO que precede o que ja' esta' esperando: entra no INICIO
+};
+
+// Um estado confirmado entra na fila do espelho de estado (os quatro LEDs). Duas situacoes, uma regra:
 //
-// Com a fila VAZIA, porem, o chat ja reflete o estado mais recente e publicar um estado passado faria o
-// espelho REGREDIR - medido em 09/12/2026 11:39: "rede disponivel" e "alimentacao pela rede" cairam
-// juntas (snapshot = tudo apagado), o offgrid foi ligado em seguida e, 15 s depois, o snapshot da queda
-// substituiu a linha correta no chat. A API devolve false nesse caso: o snapshot e' HISTORIA
-// (ThingsBoard), nao espelho de estado. Sem nenhuma linha enviada ainda (`visualStateKnown` false) ele
-// continua sendo a melhor informacao disponivel.
-inline bool visualBackDatedAccepted(bool queueEmpty, bool visualStateKnown) {
-   return !queueEmpty || !visualStateKnown;
+//  - transicao confirmada agora (`backDated` falso): entra no FIM. A supressao de duplicata vale quando
+//    nada esta' pendente (`queueEmpty`), o espelho conhece a ultima linha (`mirrorKnown`) e ela e' este
+//    mesmo estado (`mirrorMatches`) - uma transicao que volta a um valor anterior NAO e' duplicata e
+//    continua entrando;
+//  - snapshot da FALTA (`backDated` verdadeiro): descreve o instante da queda, mas so' e' confirmado depois
+//    da carencia (REDE_FAIL_GRACE_MS). Se uma transicao confirmada DURANTE a janela ja' pos um estado MAIS
+//    NOVO na fila (`newerQueued`), ele entra no INICIO, mantendo a ordem cronologica - a ultima linha
+//    continua sendo o estado atual (medido em 09/12/2026 11:39).
+//
+// A dispensa do snapshot pela fila vazia (1.7.5, `visualBackDatedAccepted()`) estava ERRADA e foi removida
+// no achado F33. Ela supunha "fila vazia => o chat ja' mostra o estado mais recente", o que so' valia
+// enquanto o espelho era publicado na hora. Com a espera do F16 (`visualHoldPending`) nada e' enviado
+// durante a carencia e a transicao que ABRE a janela (rede 1 -> 0) nunca entra na fila
+// (`handleTransition` retorna antes de `enqueueVisual`): na confirmacao, a fila vazia significava
+// exatamente o contrario - que a FALTA era a UNICA linha faltando. Medido em 09/12/2026 18:58:
+// `snapshot da queda descartado (fila vazia)` -> o chat nunca mostrou o apagao e, no RETORNO, a linha foi
+// suprimida como duplicata do espelho velho (`fila=0` no log e `visualMsg` inalterado a sessao inteira).
+inline VisualEnqueuePlan visualEnqueuePlan(bool queueEmpty, bool mirrorKnown, bool mirrorMatches, bool backDated, bool newerQueued) {
+   if (queueEmpty && mirrorKnown && mirrorMatches) {
+      return VisualEnqueuePlan::Skip;
+   }
+
+   if (backDated && newerQueued) {
+      return VisualEnqueuePlan::Prepend;
+   }
+
+   return VisualEnqueuePlan::Append;
 }
 
 // O espelho de estado (linha dos LEDs) e' a ULTIMA coisa do chat a ser publicada numa queda - depois do

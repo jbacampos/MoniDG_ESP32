@@ -38,7 +38,9 @@
 #include "tg_maint.h"
 #include "tg_poll_backoff.h"
 #include "tg_random.h"
+#include "tg_transport.h"
 #include "types.h"
+#include "visual_line.h"
 
 // The getUpdates() parsing tests need ArduinoJson. It is header-only and works on the host, so
 // they are compiled whenever its headers are reachable (add its include path to the build, e.g.
@@ -1039,10 +1041,13 @@ void testVisualQueue() {
    EXPECT(q.push(back));
    EXPECT(q.count == 2);
    EXPECT_STATE(*q.front(), false, false, true, false);
+   EXPECT_STATE(*q.back(), true, true, false, false); // o MAIS NOVO (a faixa publica este - achado F35)
    q.pop();
    EXPECT_STATE(*q.front(), true, true, false, false);
+   EXPECT_STATE(*q.back(), true, true, false, false);
    q.pop();
    EXPECT(q.empty());
+   EXPECT(q.back() == nullptr);
 
    // Overflow: the OLDEST is coalesced and reported.
    for (uint8_t i = 0; i < VISUAL_QUEUE_CAP; ++i) {
@@ -1098,12 +1103,23 @@ void testVisualSendDecision() {
    EXPECT(visualNextSend(false) == VisualSendKind::RealChange); // queue non-empty
    EXPECT(visualNextSend(true) == VisualSendKind::None);        // queue empty
 
-   // Snapshot RETRO-DATADO (o da FALTA, confirmado depois da carencia): entra se ja houver transicao mais
-   // nova esperando (ordem cronologica) e e' DESCARTADO quando a fila esta vazia, porque o chat ja reflete
-   // o estado atual e publicar um estado passado faria o espelho regredir (09/12/2026 11:39).
-   EXPECT(visualBackDatedAccepted(false, true));
-   EXPECT(!visualBackDatedAccepted(true, true));
-   EXPECT(visualBackDatedAccepted(true, false)); // nenhuma linha enviada ainda: e' o que existe
+   // Achado F33 (09/12/2026 18:58): a fila VAZIA NAO significa "o chat ja mostra o estado atual". Nada e'
+   // enviado durante a carencia (F16) e a transicao que ABRE a janela nao entra na fila, entao com a fila
+   // vazia o snapshot da queda e' a UNICA linha faltando: ele entra (Append), senao o chat nunca mostra o
+   // apagao e o RETORNO seguinte e' suprimido como duplicata do espelho velho.
+   EXPECT(visualEnqueuePlan(true, true, false, true, false) == VisualEnqueuePlan::Append);
+   // Sem nenhuma linha enviada nesta sessao (boot): tambem entra.
+   EXPECT(visualEnqueuePlan(true, false, false, true, false) == VisualEnqueuePlan::Append);
+   // Com um estado MAIS NOVO ja' na fila (o ATS comutou durante a janela), o snapshot entra na FRENTE:
+   // ordem cronologica e ultima linha = estado atual (medido 09/12/2026 11:39).
+   EXPECT(visualEnqueuePlan(false, true, false, true, true) == VisualEnqueuePlan::Prepend);
+   // Sobras ANTERIORES a queda (uma linha que ainda nao saiu): o snapshot entra no fim delas.
+   EXPECT(visualEnqueuePlan(false, true, false, true, false) == VisualEnqueuePlan::Append);
+   // Nada a fazer quando o chat ja mostra exatamente este estado e nada esta' pendente.
+   EXPECT(visualEnqueuePlan(true, true, true, true, false) == VisualEnqueuePlan::Skip);
+   EXPECT(visualEnqueuePlan(true, true, true, false, false) == VisualEnqueuePlan::Skip);
+   // Transicao confirmada (backDated falso) entra sempre no fim, mesmo repetindo o que ja' esta' pendente.
+   EXPECT(visualEnqueuePlan(false, true, true, false, false) == VisualEnqueuePlan::Append);
 
    // Achado F16 (09/12/2026 13:27): o espelho de estado espera a carencia da queda e a sequencia
    // FALTA/RETORNO. Sem isso o "⚪ ⚪ 🟡 ⚪" entrou no chat ~20 s antes do "FALTOU LUZ!".
@@ -1114,6 +1130,115 @@ void testVisualSendDecision() {
 }
 
 // ---------------------------------------------------------------------------------------------
+// Achado F34 (09/12/2026 19:31): veredito de TRANSPORTE do Telegram e publicacao IDEMPOTENTE da faixa de
+// LEDs. A faixa apareceu DUAS vezes no chat porque o sendMessage saiu inteiro (write_ret=240), a resposta
+// se perdeu (NO_DATA_TIMEOUT) e a retentativa criou outra mensagem - o id da primeira nunca foi lido e a
+// primeira faixa ficou orfa. Separar "nao saiu" de "saiu sem resposta" e editar a mensagem-ancora em vez
+// de criar outra sao as duas metades da correcao.
+// ---------------------------------------------------------------------------------------------
+void testTgTransport() {
+   // Resposta HTTP completa: o veredito da API e' lido no corpo.
+   EXPECT(classifyTgRequest(240, 240, true) == TgTransport::Confirmed);
+
+   // Escrita integral e ZERO bytes de resposta (o caso medido): a acao PODE ter sido executada.
+   EXPECT(classifyTgRequest(240, 240, false) == TgTransport::Ambiguous);
+
+   // Escrita parcial: o HTTP/1.1 nao executa uma requisicao incompleta -> nada foi executado.
+   EXPECT(classifyTgRequest(0, 240, false) == TgTransport::NotSent);
+   EXPECT(classifyTgRequest(239, 240, false) == TgTransport::NotSent);
+
+   // Requisicao vazia nunca conta como enviada.
+   EXPECT(classifyTgRequest(0, 0, false) == TgTransport::NotSent);
+
+   // Uma resposta completa nunca e' ambigua.
+   EXPECT(classifyTgRequest(120, 240, true) == TgTransport::Confirmed);
+
+   EXPECT(strcmp(tgTransportName(TgTransport::Confirmed), "CONFIRMADO") == 0);
+   EXPECT(strcmp(tgTransportName(TgTransport::Ambiguous), "AMBIGUO") == 0);
+   EXPECT(strcmp(tgTransportName(TgTransport::NotSent), "NAO_ENVIADO") == 0);
+
+   // Faixa de LEDs: com mensagem-ancora a atualizacao e' EDICAO (idempotente); sem ancora, cria a unica
+   // faixa da sessao.
+   EXPECT(visualPublishStep(true) == VisualPublishStep::Edit);
+   EXPECT(visualPublishStep(false) == VisualPublishStep::Create);
+
+   // Vereditos da edicao: "editada" e "ja' estava assim" contam como aplicados; a mensagem inexistente
+   // perde a ancora (a faixa e' recriada) e a falha transitoria e' apenas repetida, sem criar mensagem.
+   EXPECT(tgEditOutcome(TgEditVerdict::Edited) == TgEditOutcome::Applied);
+   EXPECT(tgEditOutcome(TgEditVerdict::AlreadyText) == TgEditOutcome::Applied);
+   EXPECT(tgEditOutcome(TgEditVerdict::Gone) == TgEditOutcome::Lost);
+   EXPECT(tgEditOutcome(TgEditVerdict::Failed) == TgEditOutcome::Retry);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Achado F35 (10/12/2026): a faixa de estado viaja no FIM da mensagem que a carrega. O aviso FALTA/RETORNO
+// e a faixa viram UMA mensagem (composicao), a faixa sozinha e' a mensagem propria (faixa avulsa) e a
+// ancora so' e' reeditable quando o texto-base dela e' conhecido.
+// ---------------------------------------------------------------------------------------------
+void testVisualBand() {
+   char band[VISUAL_BAND_MAX];
+
+   visualLine(makeState(true, true, false, false), band, sizeof(band));
+   EXPECT(strcmp(band, "\xF0\x9F\x9F\xA2 \xF0\x9F\x94\xB5 \xE2\x9A\xAA \xE2\x9A\xAA") == 0); // 🟢 🔵 ⚪ ⚪
+
+   visualLine(makeState(false, false, true, false), band, sizeof(band));
+   EXPECT(strcmp(band, "\xE2\x9A\xAA \xE2\x9A\xAA \xF0\x9F\x9F\xA1 \xE2\x9A\xAA") == 0); // ⚪ ⚪ 🟡 ⚪
+   EXPECT(strlen(band) < VISUAL_BAND_MAX);
+
+   // Duas linhas: o texto do aviso e, no FIM, a faixa (ordem F16 dentro da mesma mensagem).
+   char text[VISUAL_CARRIER_BASE_MAX + VISUAL_BAND_MAX + 2];
+   composeVisualText("FALTOU LUZ!", band, text, sizeof(text));
+   EXPECT(strncmp(text, "FALTOU LUZ!\n", 12) == 0);
+   EXPECT(strstr(text, band) == (text + 12)); // a faixa e' exatamente o resto da mensagem
+
+   // Sem texto-base: a mensagem e' so' a faixa (faixa avulsa).
+   composeVisualText("", band, text, sizeof(text));
+   EXPECT(strcmp(text, band) == 0);
+   composeVisualText(nullptr, band, text, sizeof(text));
+   EXPECT(strcmp(text, band) == 0);
+
+   // Ancora reeditable: faixa avulsa sempre; aviso so' quando o texto-base foi guardado.
+   EXPECT(!visualCarrierUsable(0, VISUAL_CARRIER_STANDALONE, ""));
+   EXPECT(!visualCarrierUsable(-3, VISUAL_CARRIER_ALERT, "FALTOU LUZ!"));
+   EXPECT(visualCarrierUsable(7, VISUAL_CARRIER_STANDALONE, ""));
+   EXPECT(visualCarrierUsable(7, VISUAL_CARRIER_ALERT, "FALTOU LUZ!"));
+   EXPECT(!visualCarrierUsable(7, VISUAL_CARRIER_ALERT, ""));
+   EXPECT(!visualCarrierUsable(7, VISUAL_CARRIER_NONE, "FALTOU LUZ!")); // base sem tipo: nao arrisca
+   // Imagem de firmware anterior ao F35: o id era uma mensagem so' com os LEDs (vale como avulsa).
+   EXPECT(visualCarrierUsable(7, VISUAL_CARRIER_NONE, ""));
+
+   // -------------------------------------------------------------------------------------------
+   // Achado F36 (10/12/2026): o aviso de BOOT tambem carrega a faixa no FIM, portanto ele e' a
+   // mensagem-ancora da faixa desde o inicio da sessao. O texto-base do banner de bancada tem de caber em
+   // VISUAL_CARRIER_BASE_MAX sem truncar a composicao (base + '\n' + faixa).
+   // -------------------------------------------------------------------------------------------
+   char bootBase[VISUAL_CARRIER_BASE_MAX];
+   memset(bootBase, 'B', sizeof(bootBase) - 1);
+   bootBase[sizeof(bootBase) - 1] = '\0';
+
+   visualLine(makeState(true, false, false, true), band, sizeof(band));
+   composeVisualText(bootBase, band, text, sizeof(text));
+   EXPECT(strlen(text) == (VISUAL_CARRIER_BASE_MAX - 1) + 1 + strlen(band));
+   EXPECT(strcmp(text + VISUAL_CARRIER_BASE_MAX, band) == 0); // a faixa fecha a mensagem do aviso
+
+   // A faixa AVULSA anterior fica redundante quando OUTRA mensagem passa a carregar a faixa e entra na
+   // exclusao adiada. Faixa dentro de um aviso e' historico; id sem tipo pode ser de outro chat (a imagem
+   // anterior ao F35) e nao e' apagado.
+   EXPECT(visualSupersededStandalone(120, VISUAL_CARRIER_STANDALONE, 121));
+   EXPECT(!visualSupersededStandalone(120, VISUAL_CARRIER_ALERT, 121));
+   EXPECT(!visualSupersededStandalone(120, VISUAL_CARRIER_NONE, 121));
+   EXPECT(!visualSupersededStandalone(120, VISUAL_CARRIER_STANDALONE, 120)); // a propria mensagem
+   EXPECT(!visualSupersededStandalone(0, VISUAL_CARRIER_STANDALONE, 121));
+
+   // O espelho do chat (RAM) precisa acompanhar a faixa publicada DENTRO do aviso: depois do aviso o espelho
+   // e' o estado daquela faixa. Se ele ficasse no estado da ultima faixa avulsa, uma transicao que voltasse
+   // exatamente aquele estado seria descartada como duplicata e a faixa do aviso ficaria velha - o defeito
+   // medido no ultimo RETORNO do ensaio de 10/12/2026.
+   EXPECT(visualEnqueuePlan(true, true, false, false, false) == VisualEnqueuePlan::Append); // espelho atualizado
+   EXPECT(visualEnqueuePlan(true, true, true, false, false) == VisualEnqueuePlan::Skip);    // espelho velho: descartaria
+}
+
+// ---------------------------------------------------------------------------------------------
 // state.bin migration: an older image is an exact byte-prefix of the current layout (fields were
 // only ever appended). The historical layouts 60/68/76/84/120 bytes are REAL fixtures: the byte
 // prefix of a fully populated PersistedState IS the old on-flash layout. Each fixture is adopted
@@ -1121,11 +1246,11 @@ void testVisualSendDecision() {
 // introduced later start at their safe defaults. An unknown size is rejected.
 // ---------------------------------------------------------------------------------------------
 void testStateMigration() {
-   const size_t sizes[8] = {60, 68, 76, 84, 120, 636, 764, 776};
+   const size_t sizes[10] = {60, 68, 76, 84, 120, 636, 764, 776, 1244, 1248};
 
-   EXPECT(sizeof(PersistedState) == 1244);
+   EXPECT(sizeof(PersistedState) == 1636);
 
-   for (size_t s = 0; s < 8; ++s) {
+   for (size_t s = 0; s < 10; ++s) {
       const size_t size = sizes[s];
       const int fixtureFailures = failures;
 
@@ -1138,6 +1263,11 @@ void testStateMigration() {
       full.alive.redeDisponivel = true;
       full.lastFallStickerId = 222;
       full.lastReturnStickerId = 333;
+      // Exclusao adiada do sticker de RETORNO (achado F34): o campo so' existe a partir de 1248 B.
+      full.retDeletePendingId = 4242;
+      // Ancora da faixa de estado (achado F35): existe a partir de 1249 B.
+      full.visualCarrierKind = static_cast<uint8_t>(VISUAL_CARRIER_ALERT);
+      snprintf(full.visualCarrierBase, sizeof(full.visualCarrierBase), "%s", "FALTOU LUZ!");
       full.tgNotifiedRede = true;
       full.tgPending = true;
       full.tgForceNotify = true;
@@ -1253,6 +1383,24 @@ void testStateMigration() {
       EXPECT(m.lastFallTs.value == 0);
       EXPECT(m.longTexts.count == 0);
       EXPECT(m.longTexts.find(1) == nullptr);
+
+      // Exclusao adiada do sticker de RETORNO (achado F34, apendice depois de 1244): um state.bin de
+      // 1.7.5..1.7.7 nao tem o campo e ele precisa nascer zerado (nada a apagar).
+      if (size >= 1248) {
+         EXPECT(m.retDeletePendingId == 4242);
+      } else {
+         EXPECT(m.retDeletePendingId == 0);
+      }
+
+      // Ancora da faixa de estado (achado F35, apendice depois de 1248): um state.bin de 1.7.8 nao tem os
+      // campos e eles precisam nascer "sem ancora" - a primeira faixa da sessao e' publicada do zero.
+      if (size >= 1249) {
+         EXPECT(m.visualCarrierKind == static_cast<uint8_t>(VISUAL_CARRIER_ALERT));
+         EXPECT(strcmp(m.visualCarrierBase, "FALTOU LUZ!") == 0);
+      } else {
+         EXPECT(m.visualCarrierKind == 0);
+         EXPECT(m.visualCarrierBase[0] == 0);
+      }
 
       printf("  migracao %3u B -> %u B: %s\n", static_cast<unsigned>(size), static_cast<unsigned>(sizeof(PersistedState)),
              (failures == fixtureFailures) ? "OK" : "FALHOU");
@@ -1940,6 +2088,8 @@ int main() {
    testContradictions();
    testVisualQueue();
    testVisualSendDecision();
+   testTgTransport();
+   testVisualBand();
    testStateMigration();
    testStickerPolicy();
    testStickerQueue();

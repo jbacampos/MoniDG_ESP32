@@ -224,8 +224,16 @@ namespace {
       }
    }
 
-   // Appends exactly `length` body bytes to `out`.
+   // Appends exactly `length` body bytes to `out`. Refuses to grow past TELEGRAM_RESPONSE_BODY_MAX
+   // (achado F34): a malformed/oversized body used to be accumulated byte by byte with no ceiling,
+   // eating the fragmented heap the TLS handshake needs.
    bool readBodyInto(uint32_t deadline, size_t length, String &out) {
+      if (length > (TELEGRAM_RESPONSE_BODY_MAX - out.length())) {
+         Serial.printf("[%lu] TG HTTP: corpo acima do teto (%u B); resposta descartada\n", static_cast<unsigned long>(millis()),
+                       static_cast<unsigned>(out.length() + length));
+         return false;
+      }
+
       for (size_t i = 0; i < length; ++i) {
          const int c = readByte(deadline);
 
@@ -542,7 +550,7 @@ String Telegram::urlEncode(const String &value) {
    return encoded;
 }
 
-bool Telegram::request(
+TgTransport Telegram::request(
    const String &method,
    const String &query,
    String &response,
@@ -555,6 +563,8 @@ bool Telegram::request(
    lastErrorCode_ = 0;
    lastErrorFatal_ = false;
    lastRetryAfterSeconds_ = 0;
+   // Conservador ate' o fim do pedido: enquanto nada foi escrito, nada foi executado.
+   lastTransport_ = TgTransport::NotSent;
 
    Serial.printf("[%lu] TG HTTP: %s inicio\n", static_cast<unsigned long>(httpStart), method.c_str());
 
@@ -580,7 +590,7 @@ bool Telegram::request(
       httpTransportLog(method.c_str(), "NO_WIFI", httpStart);
       tgLastReqEndMs = millis();
       lastRequestMs_ = elapsedMs(httpStart);
-      return false;
+      return TgTransport::NotSent; // nada saiu: a retentativa e' livre
    }
 
    // Achado F17: a fase de conexao (DNS em hostByName() + handshake TLS) e' o unico sinal de DNS/rota
@@ -594,7 +604,7 @@ bool Telegram::request(
       httpTransportLog(method.c_str(), "CONNECT_FAIL", httpStart);
       tgLastReqEndMs = millis();
       lastRequestMs_ = elapsedMs(httpStart);
-      return false;
+      return TgTransport::NotSent; // sem conexao a requisicao nem chegou a existir
    }
 
    lastConnectMs_ = elapsedMs(connectStart);
@@ -645,6 +655,23 @@ bool Telegram::request(
    Serial.printf("[%lu] TG DIAG: %s write_ret=%u avail=%d connected=%d\n", static_cast<unsigned long>(millis()), method.c_str(),
                  static_cast<unsigned>(written), tgClient->available(), tgClient->connected() ? 1 : 0);
 
+   // Achado F34: escrita PARCIAL nao e' ambigua e nao tem resposta a esperar. Antes o fluxo entrava na
+   // leitura e bloqueava o deadline inteiro por uma resposta que nunca viria, com a aquisicao cega nesse
+   // intervalo (6 s por tentativa). O socket esta' quebrado por definicao e o HTTP/1.1 nao executa uma
+   // requisicao incompleta: descarta a conexao e devolve NotSent (a retentativa e' livre).
+   if (!tgReqWriteOk) {
+      Serial.printf("[%lu] TG DIAG: %s escrita parcial (%u de %u B); pedido abortado sem esperar resposta\n",
+                    static_cast<unsigned long>(millis()), method.c_str(), static_cast<unsigned>(written),
+                    static_cast<unsigned>(header.length()));
+      dropTgConnection();
+      heapLog(method.c_str(), "pos-escrita-parcial");
+      httpLog(method.c_str(), false, 0, httpStart);
+      httpTransportLog(method.c_str(), "ESCRITA_PARCIAL", httpStart);
+      tgLastReqEndMs = millis();
+      lastRequestMs_ = elapsedMs(httpStart);
+      return TgTransport::NotSent;
+   }
+
    const uint32_t deadline = millis() + TELEGRAM_RESPONSE_TIMEOUT_MS;
 
    int status = 0;
@@ -656,6 +683,11 @@ bool Telegram::request(
    if (framed) {
       tgT4 = tReadDone; // body complete
    }
+
+   // Achado F34: veredito de TRANSPORTE explicito. Escrita integral sem resposta = Ambiguous (o Telegram
+   // pode ter executado); sem escrita integral = NotSent.
+   const TgTransport verdict = classifyTgRequest(written, header.length(), framed);
+   lastTransport_ = verdict;
 
    // One line carrying every phase, relative to T0, printed
    // for both outcomes, so a reply that arrives late is separated from a reply that
@@ -677,11 +709,11 @@ bool Telegram::request(
    const int sslCode = tgClient->lastError(sslErr, sizeof(sslErr));
 
    Serial.printf("[%lu] TG HTTP: %s write_ret=%u first_byte=%s status_line=%s headers=%s body=%s since_t0=%lums timeout=%lums duracao=%lums "
-                 "avail=%d connected=%d ssl_code=%d rssi=%d result=%s\n",
+                 "avail=%d connected=%d ssl_code=%d rssi=%d result=%s transporte=%s\n",
                  static_cast<unsigned long>(millis()), method.c_str(), static_cast<unsigned>(written), phFirst, phStatus, phHeaders, phBody,
                  static_cast<unsigned long>(tReadDone - tgT0), static_cast<unsigned long>(TELEGRAM_RESPONSE_TIMEOUT_MS),
                  static_cast<unsigned long>(elapsedMs(httpStart)), tgClient->available(), tgClient->connected() ? 1 : 0, sslCode, WiFi.RSSI(),
-                 framed ? "OK" : (tgReqAnyByte ? "PARTIAL_TIMEOUT" : "NO_DATA_TIMEOUT"));
+                 framed ? "OK" : (tgReqAnyByte ? "PARTIAL_TIMEOUT" : "NO_DATA_TIMEOUT"), tgTransportName(verdict));
 
    if (!framed) {
       Serial.printf("[%lu] TG DIAG: %s read_fail ssl_code=%d ssl=%s\n", static_cast<unsigned long>(millis()), method.c_str(), sslCode, sslErr);
@@ -693,15 +725,22 @@ bool Telegram::request(
          tgReuseStalls++;
       }
 
+      // Ambiguo e' um caso DIFERENTE de falha: a acao pode ter sido executada. O registro e' explicito
+      // para que a duplicata (se acontecer) nunca apareca como surpresa no chat (achado F34).
+      if (verdict == TgTransport::Ambiguous) {
+         Serial.printf("[%lu] TG DIAG: %s resultado AMBIGUO - a requisicao saiu e a resposta se perdeu; a acao pode ter sido executada\n",
+                       static_cast<unsigned long>(millis()), method.c_str());
+      }
+
       // The reply could not be framed, so the connection state is unknown: drop
       // it and let the existing retry behaviour take over.
       dropTgConnection();
       heapLog(method.c_str(), "pos-close-nodata");
       httpLog(method.c_str(), false, 0, httpStart);
-      httpTransportLog(method.c_str(), "NO_DATA_TIMEOUT", httpStart);
+      httpTransportLog(method.c_str(), verdict == TgTransport::Ambiguous ? "AMBIGUO" : "NO_DATA_TIMEOUT", httpStart);
       tgLastReqEndMs = millis();
       lastRequestMs_ = elapsedMs(httpStart);
-      return false;
+      return verdict;
    }
 
    // A reused request that produced a framed HTTP response counts as a
@@ -731,7 +770,11 @@ bool Telegram::request(
       dropTgConnection();
    }
 
-   return framed;
+   return verdict;
+}
+
+TgTransport Telegram::lastTransport() const {
+   return lastTransport_;
 }
 
 bool Telegram::sendText(const String &message) {
@@ -763,7 +806,12 @@ bool Telegram::sendMessageInternal(const String &message, int32_t *outId, bool d
       query += "&disable_notification=true";
    }
 
-   if (!request("sendMessage", query, response)) {
+   // Achado F34: este pedido MUDA o chat (cria uma mensagem) e nao tem chave de idempotencia na Bot API.
+   // Por isso ele usa uma conexao TLS NOVA (allowReuse=false): o handshake concluido prova que o peer
+   // esta' vivo imediatamente antes do envio, e some a classe de falha medida em 09/12/2026 19:31 (socket
+   // keep-alive morto + escrita aceita pelo TLS + zero bytes de resposta = Ambiguous, com a mensagem
+   // criada e o message_id perdido). Custo: ~1 s de handshake por envio.
+   if (request("sendMessage", query, response, false) != TgTransport::Confirmed) {
       return false;
    }
 
@@ -805,7 +853,9 @@ bool Telegram::sendSticker(const String &stickerId, int32_t &messageId, uint32_t
       "chat_id=" + urlEncode(ACTIVE_TELEGRAM_CHAT_ID) +
       "&sticker=" + urlEncode(stickerId);
 
-   if (!request("sendSticker", query, response)) {
+   // Mesma regra do sendMessage() (achado F34): envio de sticker em conexao nova, por ser uma acao que
+   // nao pode ser repetida sem consequencia (duplicaria o sticker no chat).
+   if (request("sendSticker", query, response, false) != TgTransport::Confirmed) {
       return false;
    }
 
@@ -850,9 +900,13 @@ Telegram::EditResult Telegram::editMessageText(int32_t messageId, const String &
    // Diagnostic-only: the exact target of this edit (chat_id is not the token).
    Serial.printf("[%lu] TG: editMessageText envio message_id=%ld\n", static_cast<unsigned long>(millis()), static_cast<long>(messageId));
 
-   if (!request("editMessageText", query, response)) {
-      // The transport failure was already logged by request().
-      Serial.printf("[%lu] TG: editMessageText transporte_falhou id=%ld\n", static_cast<unsigned long>(millis()), static_cast<long>(messageId));
+   // Conexao nova (achado F34): o `editMessageText` e' a unica operacao IDEMPOTENTE da Bot API, e por
+   // isso a faixa de LEDs passa a atualizar a mensagem-ancora em vez de criar outra. O veredito de
+   // transporte precisa ser honesto: Ambiguous aqui continua sendo falha transitoria (retry da edicao e'
+   // seguro), nunca "mensagem perdida".
+   if (request("editMessageText", query, response, false) != TgTransport::Confirmed) {
+      Serial.printf("[%lu] TG: editMessageText transporte_falhou id=%ld transporte=%s\n", static_cast<unsigned long>(millis()),
+                    static_cast<long>(messageId), tgTransportName(lastTransport_));
       return EditResult::Failed;
    }
 
@@ -932,9 +986,12 @@ Telegram::DeleteResult Telegram::deleteMessage(int32_t messageId) {
    Serial.printf("[%lu] TG: deleteMessage envio chat_id=%s message_id=%ld\n", static_cast<unsigned long>(millis()), ACTIVE_TELEGRAM_CHAT_ID,
                  static_cast<long>(messageId));
 
-   if (!request("deleteMessage", query, response)) {
-      // The transport failure was already logged by request().
-      Serial.printf("[%lu] TG: deleteMessage transporte_falhou id=%ld\n", static_cast<unsigned long>(millis()), static_cast<long>(messageId));
+   // Conexao nova (achado F34). A exclusao e' idempotente na pratica (repeti-la devolve "message to delete
+   // not found", que o chamador conta como sucesso), mas a conexao nova evita o Ambiguous que deixava o id
+   // pendente por minutos.
+   if (request("deleteMessage", query, response, false) != TgTransport::Confirmed) {
+      Serial.printf("[%lu] TG: deleteMessage transporte_falhou id=%ld transporte=%s\n", static_cast<unsigned long>(millis()),
+                    static_cast<long>(messageId), tgTransportName(lastTransport_));
       return DeleteResult::Failed;
    }
 
@@ -1242,7 +1299,11 @@ void Telegram::update(uint32_t now) {
 
    const uint32_t pollStartedMs = millis();
 
-   const bool framed = request("getUpdates", query, response, false);
+   const TgTransport pollTransport = request("getUpdates", query, response, false);
+
+   // O poll nao muda nada no chat: para ele basta "a resposta chegou inteira". O veredito de transporte
+   // fica registrado para o diagnostico (achado F34).
+   const bool framed = (pollTransport == TgTransport::Confirmed);
 
    const uint32_t pollDurationMs = static_cast<uint32_t>(millis() - pollStartedMs);
 

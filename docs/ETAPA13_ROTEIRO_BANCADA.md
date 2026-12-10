@@ -31,7 +31,22 @@ Get-Item dist\MoniDG.bin            # 1.070.688 B - binario pronto para publicar
 Test-Path "$env:TEMP\soak_e13.done" # True = ensaio terminou
 ```
 
-**Anotar**: versao instalada na placa (mande `/s` no chat: deve dizer `Firmware: 1.7.7`).
+**Anotar**: versao instalada na placa (mande `/s` no chat: deve dizer `Firmware: 1.7.9`).
+
+> **1.7.9 (achados F35 e F36)**: a faixa de estado dos LEDs vai no **fim da propria mensagem do aviso**
+> (uma bolha, nao duas) - inclusive no **aviso de boot**, que passou a terminar na faixa em vez da linha
+> `Estado: rede=.. alim=..` (achado F36). So' a faixa mais nova e' reescrita numa transicao e a reducao dos
+> 36 h leva a faixa junto com o texto antigo. Sem aviso valido (depois de uma reducao) a faixa e' publicada
+> sozinha. A faixa deve continuar sendo a **ultima mensagem** do chat, exceto quando depois dela vier a
+> resposta de `/s` ou `/h`.
+>
+> **1.7.9 (achado F36)**: o diagnostico ganhou `espelho=` (estado da ultima faixa publicada; `-` = nenhuma
+> nesta sessao). E' ele que prova que a transicao seguinte a um aviso **atualizou** a faixa: no ensaio de
+> 10/12/2026 o ultimo RETORNO deixou a faixa velha porque o espelho ainda era o da faixa avulsa anterior.
+>
+> **1.7.8 (achado F34)**: o aviso de queda nao espera mais a exclusao do sticker de RETORNO anterior
+> (`DEL_RET` agora sai DEPOIS de `FALTA concluida`). Se o chat ganhar uma faixa repetida, o ensaio falhou:
+> anote o trecho com `transporte=AMBIGUO`.
 
 ---
 
@@ -167,7 +182,8 @@ internet nao.
 3. Espere **5 min**.
 
 **Esperado**: `NO_SSID_AVAIL` (ou `WL_NO_SSID_AVAIL`) com retry, **sem** reiniciar a placa, e reconexao
-automatica ao voltar (sem nova gravacao). O monitoramento local continua (`Estado: ...` nos avisos).
+automatica ao voltar (sem nova gravacao). O monitoramento local continua (a faixa dos LEDs no fim de cada
+aviso e no fim do aviso de boot).
 
 ---
 
@@ -185,7 +201,10 @@ STATE: ... | boot_reason=1 (Energizacao)
 ```
 
 e, no Telegram, o aviso `MoniDG reiniciado (dev DG-01, boot #N)` com `Motivo: Energizacao`, `Rodou: ...`
-da sessao anterior e `Estado:` correto. A fila e o historico devem estar intactos (`gaps=0`).
+da sessao anterior e, no **FIM**, a faixa dos LEDs do estado atual (a linha `Estado: rede=..` nao existe mais -
+achado F36); o Serial mostra `TG estado: ... faixa=2 espelho=<estado> visualMsg=<id do aviso>` e a faixa
+avulsa da sessao anterior sai com `TG: LEDs antigos apagados`. A fila e o historico devem estar intactos
+(`gaps=0`).
 
 **Anotar**: numero do boot antes/depois, `Rodou` reportado, `gaps`.
 
@@ -198,14 +217,14 @@ Com a captura aberta (`.\tools\captura_serial.ps1 -Seconds 900 -Out "$env:TEMP\c
 | Acao | Esperado |
 |---|---|
 | `/help` (e `/h`) no chat | lista com `Comandos disponíveis`, `Operacionais` / `Administrativos`, `/help | /h`, `/s`, `/reboot`, `/ota`, `/ota force`; Serial `TG UPD ITEM chat=MATCH class=HELP` e `TG: ajuda /help enviada resultado=OK` |
-| `/s` no chat | `MoniDG DG-01 \| boot #N`, `Firmware: 1.7.7`, `Motivo:`, `Rodou antes:`, `Uptime:`, `Rede:`, `Heap:`, `Hora:`, `Energia:`, `Estado: rede=.. alim=.. offgrid=.. gerador=..` |
+| `/s` no chat | `MoniDG DG-01 \| boot #N`, `Firmware: 1.7.9`, `Motivo:`, `Rodou antes:`, `Uptime:`, `Rede:`, `Heap:`, `Hora:`, `Energia:`, `Estado: rede=.. alim=.. offgrid=.. gerador=..` |
 | `/reboot` no chat | aviso "Comando /reboot recebido", reinicia **uma vez** e nao repete o comando |
 | `/ota` no chat | `MoniDG já está atualizado.` + `Versão: 1.7.7`, sem reiniciar |
 | `/ota force` no chat | **só depois de publicar a v1.7.7**: `Reinstalando a versão publicada: 1.7.7 (instalada: 1.7.7). Reiniciando para atualizar.` e reinicia (Serial: `Comando /ota force recebido`, `OTA: reinstalando ...`, `OTA VER: ... force=1`). Com a `latest` ainda na 1.7.3 o force instalaria a **1.7.3** (downgrade real) - é o comportamento pedido, mas exige nova gravação por USB depois |
 | `/ota lixo` no chat | **nada acontece** (comando invalido; o Serial mostra `class=NONE`) |
 | Jumper GPIO25 -> 3V3 por **10 s** e soltar | **nada** no Telegram (carencia de 15 s) e nenhum LED de FALTA |
-| Jumper GPIO25 -> 3V3 por **40 s** | aviso **FALTA** com o **instante do inicio** (nao o do fim) e sticker de falta; a linha de LEDs entra **depois** do sticker e da mensagem (antes da 1.7.6 ela entrava ~20 s antes; log `TG: LEDs aguardando o aviso da queda`) |
-| Soltar o jumper | aviso **RETORNO** com a **duração da queda** (`⏳ Duração: 0m 40s`), **e depois** a linha visual de LEDs; `TG estado` mostra `fallSticker`/`retSticker` novos; depois do apagamento do sticker, o texto simplificado mantém a duração (`💡Energia voltou em ... após 0m 40s`) |
+| Jumper GPIO25 -> 3V3 por **40 s** | aviso **FALTA** com o **instante do inicio** (nao o do fim) e sticker de falta; a faixa dos LEDs vai **na MESMA mensagem** do aviso (1.7.9+; na 1.7.6-1.7.8 era uma linha separada depois do aviso) e a fila visual espera a sequencia (`TG: LEDs aguardando o aviso da queda`) |
+| Soltar o jumper | aviso **RETORNO** com a **duração da queda** (`⏳ Duração: 0m 40s`) e a faixa na mesma mensagem; a transicao seguinte tem de gerar `TG: LEDs atualizados ... id=<id do aviso>` (achado F36) e o `espelho=` acompanha; `TG estado` mostra `fallSticker`/`retSticker` novos; depois do apagamento do sticker, o texto simplificado mantém a duração (`💡Energia voltou em ... após 0m 40s`) |
 | `/s` de novo | `Estado: ... rede=0` (ou o estado que o jumper representa) |
 
 **Anotar**: ids das mensagens, `fallSticker`, `retSticker`, `visualFila` (aparecem na linha `TG estado`).
@@ -244,7 +263,15 @@ Com a captura aberta (`.\tools\captura_serial.ps1 -Seconds 900 -Out "$env:TEMP\c
 | retry da notificacao | `TG: retry ... em=Nms ... conexao=Nms (falha lenta; DNS/rota)` (só na 1.7.4+; `conexao` na 1.7.6+) |
 | filtro do espelho de estado | `TG: LEDs aguardando o aviso da queda (graca=/fase=/fila=)` (só na 1.7.6+) |
 | fila de avisos FALTA/RETORNO | `TG estado: ... redePend=` / `segundo=` / `TG: proximo aviso na fila` |
-| snapshot da queda | `TG: snapshot da queda descartado (fila vazia` / `coalescido` |
+| snapshot da queda | `TG: snapshot da queda dispensado (nada pendente` / `coalescido` (na 1.7.7+ o snapshot entra quando a fila esta vazia - achado F33) |
+| veredito de transporte | `... transporte=CONFIRMADO/AMBIGUO/NAO_ENVIADO` e `TG DIAG: ... resultado AMBIGUO` (só na 1.7.8+) |
+| faixa de estado no aviso | `FALTOU LUZ!` + a faixa na **mesma** mensagem; `TG: LEDs atualizados ... id=N` (só na 1.7.9+) |
+| faixa avulsa | `TG: LEDs enviados ... id=N` (depois da reducao dos 36 h; no boot NAO ha' mais faixa avulsa - achado F36, só na 1.7.9+) |
+| aviso de boot com a faixa | o aviso termina na faixa (`🟢 🔵 ⚪ ⚪`), sem `Estado:`; `TG estado: ... faixa=2 ... visualMsg=<id do aviso>` e `TG: LEDs antigos apagados` na faixa avulsa anterior (só na 1.7.9+) |
+| espelho do chat | `TG estado: ... espelho=1100` (estado da ultima faixa publicada; `-` = nenhuma nesta sessao - só na 1.7.9+) |
+| ancora da faixa | `TG estado: ... faixa=0/1/2` (0 nenhuma, 1 faixa avulsa, 2 aviso - só na 1.7.9+) |
+| faixa levada pela reducao | `TG: LEDs: aviso reduzido (id=N) levou a faixa; publicando o estado atual de novo` (só na 1.7.9+) |
+| exclusao adiada do RETORNO | `TG: DEL_RET inicio id=N` **depois** de `FALTA concluida` e `TG estado: ... retApagar=N` (só na 1.7.8+) |
 | duracao da queda | `TG: TEXT_RET duracao da queda=` e `Duração:` na mensagem (só na 1.7.5+) |
 | texto simplificado | `TG: sticker: texto simplificado id=N resultado=0 (com duracao)` |
 | pior heap | `minfree=` / `\| min ` |

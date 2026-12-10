@@ -3,6 +3,7 @@
 #include <Arduino.h>
 
 #include "tg_poll_backoff.h"
+#include "tg_transport.h"
 
 class Telegram {
 public:
@@ -97,6 +98,15 @@ public:
    bool lastErrorFatal() const;
    uint16_t lastRetryAfterSeconds() const;
 
+   // Veredito de TRANSPORTE do ultimo pedido (achado F34, ver include/tg_transport.h).
+   //
+   // Ambiguous quer dizer "a requisicao saiu inteira e a resposta nao chegou": o Telegram PODE ter
+   // executado a acao. Um sendMessage/sendSticker repetido nesse estado cria uma SEGUNDA mensagem (foi
+   // assim que a faixa de LEDs ficou duplicada no ensaio de 09/12/2026 19:31), portanto quem repete um
+   // envio depois de Ambiguous precisa usar uma acao idempotente (editar) ou aceitar a duplicata e
+   // registra-la no Serial. NotSent garante que nada foi executado e a retentativa e' livre.
+   TgTransport lastTransport() const;
+
 private:
    uint32_t lastPoll_ = 0;
 
@@ -127,11 +137,17 @@ private:
    bool lastErrorFatal_ = false;
    uint16_t lastRetryAfterSeconds_ = 0;
 
+   // Veredito de TRANSPORTE do ultimo pedido (achado F34): Confirmed / Ambiguous / NotSent.
+   TgTransport lastTransport_ = TgTransport::NotSent;
+
    // Records the verdict of an API reply so the caller can tell a permanent failure from a
    // transient one. Called by every method that parses the reply.
    void noteApiResult(int errorCode, const String &description, uint16_t retryAfterSeconds);
 
-   bool request(
+   // Executa um pedido e devolve o veredito de TRANSPORTE (nunca um bool ambiguo). `allowReuse`
+   // controla a conexao TLS persistente; os pedidos que MUDAM o chat passam `false` (ver o comentario
+   // do corpo em telegram.cpp, achado F34).
+   TgTransport request(
       const String &method,
       const String &query,
       String &response,

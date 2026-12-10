@@ -23,8 +23,10 @@
 #include "telegram_notifier.h"
 #include "telemetry.h"
 #include "tg_maint.h"
+#include "tg_transport.h"
 #include "time_source.h"
 #include "types.h"
+#include "visual_line.h"
 #include "wifi_manager.h"
 
 // Etapa 9 still has no Telegram: the ThingsBoard history and the boot snapshot are complete, and the
@@ -105,6 +107,10 @@ bool tgPhaseStuck = false; // diagnostic mirror of the last evaluation
 // Diagnostic-only: defined below, used by the command gate.
 const char *phaseName(uint8_t phase);
 
+// Gate de retentativa dos envios do Telegram (definido mais abaixo). O poll de comandos o consulta para
+// nao inserir um handshake TLS inteiro entre uma falha de envio e a nova tentativa (achado F34).
+bool telegramRetryWaiting();
+
 // "Rodou ..." of the PREVIOUS run (uptime/heap/RSSI at its last NVS checkpoint, MoniRes pattern).
 // Defined below; shared by the boot notice (test mode) and the /s reply, so the two never disagree.
 void formatPreviousRun(char *out, size_t outSize);
@@ -121,13 +127,6 @@ uint16_t tgRetryAttempts = 0;
 bool bootTextSent = false;
 bool bootNoticeAbandoned = false;
 
-// The four "LEDs" of the visual line, in the fixed order: rede disponivel, alimentacao pela rede,
-// offgrid, gerador. Off = white circle. Identical code points to the origin.
-constexpr char LED_REDE_ON[] = "\xF0\x9F\x9F\xA2";      // 🟢 rede disponivel
-constexpr char LED_ALIM_REDE_ON[] = "\xF0\x9F\x94\xB5"; // 🔵 alimentacao pela rede
-constexpr char LED_OFFGRID_ON[] = "\xF0\x9F\x9F\xA1";   // 🟡 alimentacao pelo offgrid
-constexpr char LED_GERADOR_ON[] = "\xF0\x9F\x94\xB4";   // 🔴 alimentacao pelo gerador
-constexpr char LED_OFF[] = "\xE2\x9A\xAA";              // ⚪ estado OFF/inativo
 
 // Visual line dedup: the LAST line actually sent and whether one was ever sent. RAM only; used only
 // to avoid enqueuing a duplicate when nothing happened (never to suppress a queued transition).
@@ -137,14 +136,20 @@ PowerState lastVisualState{};
 // Diagnostic-only (achado F16): the hold message is printed once per hold, not on every loop pass.
 bool visualHoldLogged = false;
 
+// Achado F34: proxima tentativa da exclusao ADIADA do sticker de RETORNO anterior (RAM only; um reboot
+// retoma o id persistido imediatamente, que e' o comportamento desejado).
+uint32_t retCleanupNextMillis = 0;
+
 // Defined after saveState(); declared here because the transition/grace/bootstrap paths enqueue
 // snapshots of the state at the instant of the event.
 void enqueueVisual(const PowerState &s);
 
-// Same, but for a snapshot whose instant PRECEDES what is already queued (the FALTA snapshot, taken at
-// the fall instant and only confirmed after the grace window): it goes to the FRONT of the queue so the
-// chronological order is kept and the LAST line sent is always the CURRENT state.
-void enqueueVisualFront(const PowerState &s);
+// Snapshot of a CONFIRMED FALTA: it describes the fall instant, but is only confirmed after the grace
+// window. `newerStateQueued` tells whether a transition confirmed DURING that window already put a NEWER
+// state in the queue - only then the snapshot goes to the FRONT (chronological order, and the LAST line
+// sent stays the CURRENT state). With nothing newer waiting it is queued like any other transition: it is
+// the only line that can publish the fall (achado F33).
+void enqueueVisualSnapshot(const PowerState &s, bool newerStateQueued);
 
 // Boot record (NVS, MoniRes pattern): what the PREVIOUS run looked like (uptime/heap/RSSI at the last
 // checkpoint) and how many boots the device already had. Written once per boot + one checkpoint every
@@ -602,6 +607,11 @@ void serviceRedeFailGrace() {
       return;
    }
 
+   // Um estado mais NOVO ja' foi para a fila do espelho durante a janela (comutacao do ATS, por exemplo)?
+   // E' o que decide onde o snapshot retro-datado desta FALTA entra, e tem de ser lido ANTES de a flag ser
+   // zerada logo abaixo (achado F33).
+   const bool newerVisualQueued = redeGraceSubEventRecorded;
+
    persisted.redeFailGraceActive = false;
 
    // A carencia terminou em FALTA confirmada: os sub-eventos publicados durante a janela pertencem a esta
@@ -627,11 +637,12 @@ void serviceRedeFailGrace() {
    // proprio porque redeFailStarted e' da logica da carencia e muda a cada queda detectada.
    persisted.lastFallTs = persisted.redeFailStarted;
    // A confirmed FALTA is a real transition: its snapshot (the state AT the fall instant) is queued for
-   // the visual line. It goes to the FRONT: the snapshots confirmed between the fall and this
-   // confirmation (the ATS transfer and anything else that settled during the grace window) were already
-   // appended, so pushing at the back would invert the chronological order and leave the chat's LAST line
-   // showing the fall state instead of the current one (measured 09/12/2026).
-   enqueueVisualFront(redeFailState);
+   // the visual line. Achado F33: nada e' enviado durante a carencia (visualHoldPending) e a transicao que
+   // ABRE a janela nao entra na fila, portanto com a fila vazia este snapshot e' a UNICA linha faltando e
+   // precisa entrar (antes ele era descartado e o chat nunca mostrava o apagao). Se uma transicao confirmada
+   // DENTRO da janela (o ATS comutou) ja' pos um estado mais novo na fila, ele entra na FRENTE - a ordem
+   // cronologica se mantem e a ultima linha continua sendo o estado atual (medido 09/12/2026 11:39).
+   enqueueVisualSnapshot(redeFailState, newerVisualQueued);
    saveState();
 }
 
@@ -829,6 +840,11 @@ void reconcileBoot() {
       persisted.longTexts.clear();
       persisted.redeFailGraceActive = false;
       persisted.validReliable = true;
+      // Sem historico confiavel nao ha sticker de RETORNO anterior para apagar (achado F34).
+      persisted.retDeletePendingId = 0;
+      // Nem ancora de faixa de estado: a mensagem apontada pode ser de outro historico (achado F35).
+      persisted.visualCarrierKind = static_cast<uint8_t>(VISUAL_CARRIER_NONE);
+      persisted.visualCarrierBase[0] = '\0';
 
       enqueue(actual, timeSource.now(), bootReasonCode);
       saveState();
@@ -950,6 +966,12 @@ void resetCrossEnvironmentStore() {
    persisted.bootDeletePendingId = 0;
    persisted.lastFallStickerId = 0;
    persisted.lastReturnStickerId = 0;
+   // Exclusao adiada do sticker de RETORNO (achado F34): o id e' do ambiente abandonado.
+   persisted.retDeletePendingId = 0;
+   // A ancora da faixa de estado (achado F35) e' uma mensagem do chat ABANDONADO: no ambiente novo a
+   // primeira faixa precisa ser publicada do zero.
+   persisted.visualCarrierKind = static_cast<uint8_t>(VISUAL_CARRIER_NONE);
+   persisted.visualCarrierBase[0] = '\0';
    persisted.visualQueue = VisualQueue{};
    persisted.fallMaint = StickerEvent{};
    persisted.returnMaint = StickerEvent{};
@@ -1047,7 +1069,10 @@ void handleTelegramCommands(uint32_t now) {
 
    const bool notifying = persisted.tgPending && activePhase && !stuck;
 
-   if (!notifying) {
+   // Achado F34: com um envio do Telegram esperando retry, um getUpdates() aqui insere um handshake TLS
+   // inteiro (medido: 2,6 s em 09/12/2026 19:31) entre a falha e a nova tentativa, prolongando justamente
+   // o aviso que o operador esta' esperando. O poll e' adiado ate' o envio sair ou desistir.
+   if (!notifying && !telegramRetryWaiting()) {
       telegram.update(now);
    }
 
@@ -1310,11 +1335,20 @@ void formatPreviousRun(char *out, size_t outSize) {
 // O restante do banner nao se perdeu: ele vive no /s, sob demanda, em vez de em toda reinicializacao.
 // A nota de FALHA de OTA aparece nos dois modos - e' um evento operacional (o operador pediu /ota e a
 // imagem nao entrou) e omiti-la faria o chat mentir sobre a atualizacao.
-String buildBootMessage() {
+//
+// Achado F36 (10/12/2026): este builder devolve o texto SEM a faixa de estado - ele e' o texto-base da
+// mensagem-ancora da faixa, guardado em PersistedState::visualCarrierBase para uma transicao reeditar a
+// MESMA mensagem com a faixa nova. A faixa entra no FIM por withBootBand().
+//
+// O buffer tem o tamanho do campo persistido (VISUAL_CARRIER_BASE_MAX) DE PROPOSITO: se o banner um dia
+// crescer alem disso, o aviso publicado sai truncado no chat em vez de a ancora guardar um texto menor que o
+// enviado (o que faria a primeira edicao encurtar a mensagem em silencio). O banner de bancada medido
+// (~290 B no pior caso) cabe com folga.
+String buildBootText() {
    const char *reason = rebootReasonDescription(bootReasonCode);
    const char *otaNote = otaFailedThisBoot ? "\nOTA: tentativa falhou - imagem atual mantida" : "";
 
-   char line[512];
+   char line[VISUAL_CARRIER_BASE_MAX];
 
    if (!TEST_MODE) {
       snprintf(line, sizeof(line), "MoniDG reiniciado\nMotivo: %s\nFirmware: %s%s", reason, FIRMWARE_VERSION, otaNote);
@@ -1333,19 +1367,62 @@ String buildBootMessage() {
       snprintf(when, sizeof(when), "sem NTP (sincroniza depois)");
    }
 
-   const PowerState &s = inputs.state();
-
    char ran[96];
    formatPreviousRun(ran, sizeof(ran));
 
+   // A linha final NAO e' mais "Estado: rede=.. alim=.. offgrid=.. gerador=.." (achado F36): a faixa dos LEDs
+   // publicada no fim do aviso diz o mesmo, sem rotulo e sem texto. Vale nos dois modos.
    snprintf(line, sizeof(line),
             "MoniDG reiniciado (dev %s, boot #%lu)\nFirmware: %s\nMotivo: %s\nRodou: %s\nRede: %s (%d dBm)\nHeap: %uk livre, min %uk\n"
-            "Hora: %s\nEstado: rede=%d alim=%d offgrid=%d gerador=%d%s",
+            "Hora: %s%s",
             DEVICE_ID, static_cast<unsigned long>(bootCount), FIRMWARE_VERSION, reason, ran, wifi.localIp().c_str(),
             static_cast<int>(wifi.rssi()), static_cast<unsigned>(ESP.getFreeHeap() / 1024U), static_cast<unsigned>(ESP.getMinFreeHeap() / 1024U), when,
-            s.redeDisponivel ? 1 : 0, s.alimentacaoRede ? 1 : 0, s.alimentacaoOffgrid ? 1 : 0, s.alimentacaoGerador ? 1 : 0, otaNote);
+            otaNote);
 
    return String(line);
+}
+
+// O aviso publicado no chat: o texto-base e, no FIM, a faixa dos LEDs do estado atual (achado F36). Uma
+// mensagem so', o que mantem a faixa como a ultima coisa do chat (ordem F16) sem custar um envio a mais.
+String withBootBand(const String &base) {
+   char band[VISUAL_BAND_MAX];
+   visualLine(inputs.state(), band, sizeof(band));
+
+   char text[VISUAL_CARRIER_BASE_MAX + VISUAL_BAND_MAX + 2];
+   composeVisualText(base.c_str(), band, text, sizeof(text));
+
+   return String(text);
+}
+
+// Achado F36: o aviso de boot E' a mensagem-ancora da faixa de estado ja' no inicio da sessao - ele e' a
+// ultima mensagem do chat e carrega a faixa do estado atual. Sem isso a primeira transicao publicava uma
+// SEGUNDA faixa logo abaixo do aviso (ou editava a faixa avulsa da sessao anterior, que fica num ponto
+// antigo do chat e nao e' mais a ultima linha): duas faixas, mostrando estados diferentes.
+//
+// `base` e' o texto do aviso SEM a faixa. A faixa avulsa da sessao anterior fica redundante e entra na
+// exclusao adiada (`visualDeletePendingId`), que o serviceVisualNotice() drena; faixa dentro de um aviso
+// anterior e' historico e nao e' tocada. A fila visual e' dispensada: a faixa recem-publicada ja' mostra o
+// estado ATUAL, e publicar o que estava esperando reescreveria a faixa com um estado que ja' passou.
+void adoptBootVisualCarrier(int32_t messageId, const String &base) {
+   if (messageId <= 0) {
+      return;
+   }
+
+   if (visualSupersededStandalone(persisted.lastVisualMessageId, persisted.visualCarrierKind, messageId) &&
+       persisted.visualDeletePendingId == 0) {
+      persisted.visualDeletePendingId = persisted.lastVisualMessageId;
+   }
+
+   persisted.lastVisualMessageId = messageId;
+   persisted.visualCarrierKind = static_cast<uint8_t>(VISUAL_CARRIER_ALERT);
+   snprintf(persisted.visualCarrierBase, sizeof(persisted.visualCarrierBase), "%s", base.c_str());
+
+   persisted.visualQueue.clear();
+
+   // O espelho do chat passa a ser a faixa do aviso de boot (RAM): a primeira transicao sera' publicada
+   // mesmo que volte a um estado igual ao da ultima faixa avulsa da sessao anterior.
+   lastVisualState = inputs.state();
+   visualStateKnown = true;
 }
 
 // Sends exactly ONE boot notice per boot, as soon as Telegram is reachable.
@@ -1382,7 +1459,11 @@ void serviceBootNotice() {
 
    int32_t messageId = 0;
 
-   if (telegram.sendText(buildBootMessage(), messageId) && messageId > 0) {
+   // Achado F36: o texto publicado ja' leva a faixa no fim e `base` e' o que fica guardado para reeditar a
+   // mensagem nas transicoes seguintes. Um builder so', para o texto enviado e o texto-base nunca divergirem.
+   const String base = buildBootText();
+
+   if (telegram.sendText(withBootBand(base), messageId) && messageId > 0) {
       telegramRetryClear();
 
       const int32_t previousId = persisted.lastBootMessageId;
@@ -1391,6 +1472,11 @@ void serviceBootNotice() {
       // two steps can never lose the current reboot notice.
       persisted.lastBootMessageId = messageId;
       persisted.bootDeletePendingId = (previousId > 0 && previousId != messageId) ? previousId : 0;
+
+      // Achado F36: este aviso passa a ser a mensagem-ancora da faixa de estado (a faixa foi publicada junto
+      // com ele), no lugar da faixa avulsa da sessao anterior - que entra na exclusao adiada. A atribuicao
+      // vem ANTES do saveState() abaixo: ancora e id do aviso sao gravados na MESMA escrita.
+      adoptBootVisualCarrier(messageId, base);
 
       // O marcador de OTA nao e' consumido aqui: setup() ja' o zerou depois de bootReasonCode (RAM)
       // captura-lo, e e' esse valor de RAM que o texto acima publica. Assim o aviso continua dizendo
@@ -1402,8 +1488,9 @@ void serviceBootNotice() {
       Serial.printf("[%lu] TG: notificacao de boot enviada (motivo=%s) id=%ld\n", static_cast<unsigned long>(millis()),
                     rebootReasonDescription(bootReasonCode), static_cast<long>(messageId));
 
-      // Etapa 11: enqueueVisual(inputs.state()) - the visual line follows the boot text.
-      enqueueVisual(inputs.state());
+      // Achado F36: a faixa NAO e' mais enfileirada aqui. Ela ja' foi publicada no fim deste aviso, que passou
+      // a ser a mensagem-ancora (adoptBootVisualCarrier acima): enfileirar o mesmo estado publicaria uma
+      // SEGUNDA faixa logo abaixo do aviso.
       if (persisted.bootDeletePendingId != 0) {
          if (resolvePendingDelete(persisted.bootDeletePendingId, "notificacao de boot anterior")) {
             persisted.bootDeletePendingId = 0;
@@ -1428,61 +1515,91 @@ void serviceBootNotice() {
 }
 
 
+// Applies the visual-queue decision (`visualEnqueuePlan`, include/tg_maint.h) and persists it. `backDated`
+// marks the FALTA snapshot (an instant PRECEDING the queue contents); `newerQueued` says a transition
+// confirmed during the grace window already queued a NEWER state, the only case where the snapshot has to
+// go to the FRONT.
+void applyVisualEnqueue(const PowerState &s, bool backDated, bool newerQueued) {
+   // The mirror holds the state of the LAST line sent: it is what tells whether this snapshot is news.
+   const bool mirrorMatches = visualStateKnown && samePowerState(s, lastVisualState);
+
+   const VisualEnqueuePlan plan = visualEnqueuePlan(persisted.visualQueue.empty(), visualStateKnown, mirrorMatches, backDated,
+                                                    newerQueued && !persisted.visualQueue.empty());
+
+   if (plan == VisualEnqueuePlan::Skip) {
+      if (backDated) {
+         Serial.printf("[%lu] TG: snapshot da queda dispensado (nada pendente e o chat ja mostra este estado)\n",
+                       static_cast<unsigned long>(millis()));
+      }
+
+      return;
+   }
+
+   const bool prepend = (plan == VisualEnqueuePlan::Prepend);
+
+   if (prepend ? !persisted.visualQueue.pushFront(s) : !persisted.visualQueue.push(s)) {
+      Serial.printf("[%lu] TG: fila visual cheia; %s (dropped=%u)\n", static_cast<unsigned long>(millis()),
+                    prepend ? "snapshot da queda coalescido" : "transicao mais antiga coalescida",
+                    static_cast<unsigned>(persisted.visualQueue.dropped));
+   }
+
+   saveState();
+}
+
 // Queues one confirmed electrical transition for the visual line. `s` is the state AT the transition
 // instant (captured by the caller), so the line reflects that instant and not the state at the moment
 // it is finally sent. Persisted, so a reboot never loses a confirmed transition. The only suppression
 // is a duplicate of the last line sent when NOTHING is pending: a confirmed change that returns to a
 // previous value is still queued.
 void enqueueVisual(const PowerState &s) {
-   if (persisted.visualQueue.empty() && visualStateKnown && samePowerState(s, lastVisualState)) {
-      return;
-   }
-
-   if (!persisted.visualQueue.push(s)) {
-      Serial.printf("[%lu] TG: fila visual cheia; transicao mais antiga coalescida (dropped=%u)\n", static_cast<unsigned long>(millis()),
-                    static_cast<unsigned>(persisted.visualQueue.dropped));
-   }
-
-   saveState();
+   applyVisualEnqueue(s, false, false);
 }
 
-// Queues a BACK-DATED snapshot (the FALTA snapshot, whose instant precedes what is already queued) at
-// the FRONT, keeping the chronological order and, therefore, the CURRENT state as the LAST line sent.
-// The same suppression of a duplicate of the last line sent applies when nothing else is pending.
+// Queues the snapshot of a CONFIRMED FALTA (its instant PRECEDES what is already queued, because the grace
+// window keeps it from being queued when the transition happens).
 //
-// Uma fila VAZIA significa que o chat ja publica o estado mais recente: nesse caso o snapshot
-// retro-datado e' descartado (visualBackDatedAccepted), porque envia-lo faria o espelho REGREDIR para um
-// estado passado - foi o que aconteceu em 09/12/2026 11:39.
-void enqueueVisualFront(const PowerState &s) {
-   if (persisted.visualQueue.empty() && visualStateKnown && samePowerState(s, lastVisualState)) {
-      return;
-   }
-
-   if (!visualBackDatedAccepted(persisted.visualQueue.empty(), visualStateKnown)) {
-      Serial.printf("[%lu] TG: snapshot da queda descartado (fila vazia; o chat ja mostra o estado atual)\n",
-                    static_cast<unsigned long>(millis()));
-      return;
-   }
-
-   if (!persisted.visualQueue.pushFront(s)) {
-      Serial.printf("[%lu] TG: fila visual cheia; snapshot da queda coalescido (dropped=%u)\n", static_cast<unsigned long>(millis()),
-                    static_cast<unsigned>(persisted.visualQueue.dropped));
-   }
-
-   saveState();
+// Achado F33: com a espera do F16 (`visualHoldPending`) nada e' enviado durante a carencia, e a transicao
+// que ABRE a janela (rede 1 -> 0) nao entra na fila - `handleTransition` retorna antes de `enqueueVisual`.
+// Logo, com a fila VAZIA na confirmacao, este snapshot e' a UNICA linha que pode publicar o apagao: antes
+// ele era descartado (`visualBackDatedAccepted`) e o espelho do chat ficava no estado pre-queda; no RETORNO
+// a linha seguinte era suprimida como duplicata do espelho velho (medido em 09/12/2026 18:58).
+//
+// `newerStateQueued` (uma transicao confirmada DENTRO da janela, como a comutacao do ATS, ja' pos um estado
+// mais novo na fila) e' o que faz o snapshot ir para a FRENTE: ordem cronologica e ultima linha = estado
+// atual (medido em 09/12/2026 11:39, quando o snapshot "tudo apagado" substituiu a linha correta).
+void enqueueVisualSnapshot(const PowerState &s, bool newerStateQueued) {
+   applyVisualEnqueue(s, true, newerStateQueued);
 }
 
+// A mensagem-ancora da faixa de estado (achado F35). `visualCarrierBase` guarda o texto dela SEM a faixa,
+// entao uma transicao consegue reeditar a mesma mensagem com a faixa nova; sem texto-base a mensagem e' a
+// propria faixa. Um id sem texto-base so' vale quando ele veio de uma faixa avulsa (STANDALONE) - a unica
+// mensagem sem base que existe.
+bool visualCarrierValid() {
+   return visualCarrierUsable(persisted.lastVisualMessageId, persisted.visualCarrierKind, persisted.visualCarrierBase);
+}
 
-// One line with the four LEDs, in the fixed order: rede disponivel, alimentacao pela rede, offgrid,
-// gerador. A dim signal is the white circle, a single ASCII space between them, no text, no labels,
-// no line break.
-String visualLine(const PowerState &s) {
-   char line[24]; // 4 LEDs (3-4 bytes each) + 3 spaces + NUL
+void clearVisualCarrier() {
+   persisted.lastVisualMessageId = 0;
+   persisted.visualCarrierKind = static_cast<uint8_t>(VISUAL_CARRIER_NONE);
+   persisted.visualCarrierBase[0] = '\0';
+}
 
-   snprintf(line, sizeof(line), "%s %s %s %s", s.redeDisponivel ? LED_REDE_ON : LED_OFF, s.alimentacaoRede ? LED_ALIM_REDE_ON : LED_OFF,
-            s.alimentacaoOffgrid ? LED_OFFGRID_ON : LED_OFF, s.alimentacaoGerador ? LED_GERADOR_ON : LED_OFF);
+// Traduz o veredito da edicao do Telegram para o enum puro de include/tg_transport.h (o harness host nao
+// compila a camada de rede, entao a decisao vive no header puro e a traducao fica aqui).
+TgEditVerdict editVerdict(Telegram::EditResult r) {
+   switch (r) {
+      case Telegram::EditResult::Edited:
+         return TgEditVerdict::Edited;
+      case Telegram::EditResult::AlreadyText:
+         return TgEditVerdict::AlreadyText;
+      case Telegram::EditResult::Gone:
+         return TgEditVerdict::Gone;
+      case Telegram::EditResult::Failed:
+         break;
+   }
 
-   return String(line);
+   return TgEditVerdict::Failed;
 }
 
 // Sends ONE visual line per pass when Telegram is free. The line reflects a queued confirmed transition
@@ -1490,9 +1607,9 @@ String visualLine(const PowerState &s) {
 // DEFERS the sends: the queue keeps every confirmed transition, sent in chronological order once the
 // sequence finished.
 //
-// Exactly one visual message is kept (Model B): the previous one is deleted only AFTER the new one was
-// confirmed (its id is persisted first). A pending replacement deletion is resolved first and blocks the
-// next line only on a TRANSIENT failure (a permanent refusal drops the id).
+// Achado F34: a faixa tem UMA mensagem-ancora por sessao (lastVisualMessageId) e toda atualizacao e' uma
+// edicao dela. O modelo anterior ("envia uma nova e apaga a anterior") transformava cada resposta perdida
+// numa faixa orfa no chat, porque o id da tentativa ambigua nunca era conhecido.
 void serviceVisualNotice() {
    // A boot notice permanently refused by the API means the bot cannot post at all: the LED line is
    // not attempted either (it would only repeat the same doomed request).
@@ -1544,51 +1661,117 @@ void serviceVisualNotice() {
       return;
    }
 
-   const PowerState line = *persisted.visualQueue.front();
+   // A faixa e' UM espelho da linha dos LEDs: numa rajada de transicoes ela seria reescrita varias vezes
+   // seguidas. Vale o estado MAIS NOVO da fila e o resto e' descartado - o historico cronologico completo
+   // fica nos avisos e no ThingsBoard, nao numa linha que sera' sobrescrita 1 s depois (achado F35).
+   const PowerState line = *persisted.visualQueue.back();
+
+   char band[VISUAL_BAND_MAX];
+   visualLine(line, band, sizeof(band));
+
+   // Achado F35 (10/12/2026): a faixa viaja no FIM da mensagem que a carrega - normalmente o texto do aviso
+   // FALTA/RETORNO, que assim continua sendo a ULTIMA coisa do chat (ordem F16). Atualizar a faixa e'
+   // reeditar ESSA mensagem: idempotente (seguro repetir depois de uma resposta perdida), sem mensagem nova
+   // e sem mexer nas faixas anteriores, que ficam como historico dentro do aviso respectivo e somem quando
+   // ele e' reduzido aos 36 h.
+   const VisualPublishStep step = visualPublishStep(visualCarrierValid());
 
    int32_t messageId = 0;
 
-   // The LED state line is ALWAYS posted silently: it must never ring the group.
-   if (telegram.sendText(visualLine(line), messageId, true) && messageId > 0) {
-      telegramRetryClear();
+   if (step == VisualPublishStep::Edit) {
+      const int32_t anchor = persisted.lastVisualMessageId;
 
-      const int32_t previousId = persisted.lastVisualMessageId;
+      char text[VISUAL_CARRIER_BASE_MAX + VISUAL_BAND_MAX + 2];
+      composeVisualText(persisted.visualCarrierBase, band, text, sizeof(text));
 
-      // Persist the new id and the previous one BEFORE deleting: a failure between the two steps can
-      // never lose the current visual state.
-      persisted.lastVisualMessageId = messageId;
-      persisted.visualDeletePendingId = (previousId > 0 && previousId != messageId) ? previousId : 0;
+      const TgEditVerdict verdict = editVerdict(telegram.editMessageText(anchor, String(text)));
 
-      persisted.visualQueue.pop();
+      switch (tgEditOutcome(verdict)) {
+         case TgEditOutcome::Applied:
+            messageId = anchor;
+            break;
 
-      saveState();
-
-      lastVisualState = line;
-      visualStateKnown = true;
-
-      Serial.printf("[%lu] TG: LEDs enviados rede=%d alim_rede=%d offgrid=%d gerador=%d id=%ld pendentes=%u\n", static_cast<unsigned long>(millis()),
-                    line.redeDisponivel ? 1 : 0, line.alimentacaoRede ? 1 : 0, line.alimentacaoOffgrid ? 1 : 0, line.alimentacaoGerador ? 1 : 0,
-                    static_cast<long>(messageId), static_cast<unsigned>(persisted.visualQueue.count));
-
-      if (persisted.visualDeletePendingId != 0) {
-         if (resolvePendingDelete(persisted.visualDeletePendingId, "LEDs antigos")) {
-            persisted.visualDeletePendingId = 0;
+         case TgEditOutcome::Lost:
+            // A mensagem-ancora nao existe mais (apagada por fora): a proxima passagem publica a faixa
+            // como mensagem propria.
+            Serial.printf("[%lu] TG: LEDs: mensagem-ancora (id=%ld) nao existe mais; faixa sera recriada\n",
+                          static_cast<unsigned long>(millis()), static_cast<long>(anchor));
+            clearVisualCarrier();
             saveState();
+            return;
 
-            Serial.printf("[%lu] TG: LEDs antigos apagados\n", static_cast<unsigned long>(millis()));
-         } else {
-            Serial.printf("[%lu] TG: LEDs antigos: apagar falhou id=%ld\n", static_cast<unsigned long>(millis()),
-                          static_cast<long>(persisted.visualDeletePendingId));
-            telegramRetrySchedule("LEDs antigos");
-         }
+         case TgEditOutcome::Retry:
+            if (telegram.lastErrorFatal()) {
+               bootNoticeAbandoned = true;
+               Serial.printf("[%lu] TG: LEDs abandonados neste boot (error_code=%d sem recuperacao possivel)\n",
+                             static_cast<unsigned long>(millis()), telegram.lastErrorCode());
+            } else {
+               // A fila continua intacta: a edicao e' repetida depois do backoff, sem criar mensagem.
+               telegramRetrySchedule("LEDs");
+            }
+            return;
       }
-   } else if (telegram.lastErrorFatal()) {
-      bootNoticeAbandoned = true;
-      Serial.printf("[%lu] TG: LEDs abandonados neste boot (error_code=%d sem recuperacao possivel)\n", static_cast<unsigned long>(millis()),
-                    telegram.lastErrorCode());
    } else {
-      // Transient: the queued snapshots are KEPT and retried later (never discarded here).
-      telegramRetrySchedule("LEDs");
+      // Sem ancora: a faixa e' uma mensagem propria (avulsa), silenciosa para nunca tocar o grupo.
+      const bool ok = telegram.sendText(String(band), messageId, true) && messageId > 0;
+
+      if (!ok) {
+         if (telegram.lastTransport() == TgTransport::Ambiguous) {
+            // Unico caso em que uma faixa pode ficar sem id conhecido. Fica registrado: acontece quando a
+            // faixa e' publicada pela primeira vez na sessao (ou depois de uma reducao), nao a cada queda.
+            Serial.printf("[%lu] TG: LEDs: resposta AMBIGUA ao criar a faixa; ela pode ter sido publicada sem id conhecido\n",
+                          static_cast<unsigned long>(millis()));
+         }
+
+         if (telegram.lastErrorFatal()) {
+            bootNoticeAbandoned = true;
+            Serial.printf("[%lu] TG: LEDs abandonados neste boot (error_code=%d sem recuperacao possivel)\n",
+                          static_cast<unsigned long>(millis()), telegram.lastErrorCode());
+         } else {
+            // Transient: the queued snapshots are KEPT and retried later (never discarded here).
+            telegramRetrySchedule("LEDs");
+         }
+
+         return;
+      }
+   }
+
+   telegramRetryClear();
+
+   persisted.lastVisualMessageId = messageId;
+
+   if (step == VisualPublishStep::Create) {
+      // A faixa avulsa nao tem texto-base: o proprio texto da mensagem e' a faixa.
+      persisted.visualCarrierKind = static_cast<uint8_t>(VISUAL_CARRIER_STANDALONE);
+      persisted.visualCarrierBase[0] = '\0';
+   }
+
+   persisted.visualQueue.clear();
+
+   saveState();
+
+   lastVisualState = line;
+   visualStateKnown = true;
+
+   // `atualizados` = a mensagem-ancora foi editada (a faixa mudou no lugar); `enviados` = a faixa foi
+   // publicada como mensagem propria.
+   Serial.printf("[%lu] TG: LEDs %s rede=%d alim_rede=%d offgrid=%d gerador=%d id=%ld pendentes=%u\n", static_cast<unsigned long>(millis()),
+                 (step == VisualPublishStep::Edit) ? "atualizados" : "enviados", line.redeDisponivel ? 1 : 0, line.alimentacaoRede ? 1 : 0,
+                 line.alimentacaoOffgrid ? 1 : 0, line.alimentacaoGerador ? 1 : 0, static_cast<long>(messageId),
+                 static_cast<unsigned>(persisted.visualQueue.count));
+
+   // Sobra de uma versao anterior ao F34 (o modelo antigo enviava uma faixa nova e apagava a velha).
+   if (persisted.visualDeletePendingId != 0) {
+      if (resolvePendingDelete(persisted.visualDeletePendingId, "LEDs antigos")) {
+         persisted.visualDeletePendingId = 0;
+         saveState();
+
+         Serial.printf("[%lu] TG: LEDs antigos apagados\n", static_cast<unsigned long>(millis()));
+      } else {
+         Serial.printf("[%lu] TG: LEDs antigos: apagar falhou id=%ld\n", static_cast<unsigned long>(millis()),
+                       static_cast<long>(persisted.visualDeletePendingId));
+         telegramRetrySchedule("LEDs antigos");
+      }
    }
 }
 
@@ -1625,6 +1808,17 @@ bool stickerAttemptEdit(StickerEvent &job, uint32_t nowEpoch) {
 
       // A entrada do texto longo cumpriu o papel: o texto ja esta no chat.
       persisted.longTexts.remove(job.textId);
+
+      // Achado F35: se ESTA mensagem carregava a faixa de estado, a reducao levou a faixa junto (o texto
+      // substituto nao tem faixa). A faixa precisa continuar existindo no chat como ultima mensagem, entao
+      // o estado atual e' publicado de novo como faixa propria na proxima passagem.
+      if (persisted.lastVisualMessageId > 0 && job.textId == persisted.lastVisualMessageId) {
+         Serial.printf("[%lu] TG: LEDs: aviso reduzido (id=%ld) levou a faixa; publicando o estado atual de novo\n",
+                       static_cast<unsigned long>(millis()), static_cast<long>(job.textId));
+         clearVisualCarrier();
+         visualStateKnown = false; // a faixa antiga saiu do chat: a proxima e' obrigatoria
+         enqueueVisual(persisted.power);
+      }
 
       Serial.printf("[%lu] TG: sticker: texto simplificado id=%ld resultado=%d%s\n", static_cast<unsigned long>(millis()),
                     static_cast<long>(job.textId), static_cast<int>(r), (longText != nullptr) ? " (com duracao)" : " (sem duracao)");
@@ -2064,12 +2258,39 @@ void loop() {
    // maintenance at 36 h. Each one checks by itself whether Telegram is free and the state allows it.
    if (!telegramCredentialsPending()) {
       notifier.update();
+
+      // Achado F36: quando o aviso publica a faixa (texto do FALTA/RETORNO com os LEDs no fim), essa faixa e'
+      // a ULTIMA linha enviada ao chat. O espelho em RAM precisa acompanhar: sem isso uma transicao que
+      // voltasse exatamente ao estado da ultima faixa AVULSA era descartada como duplicata e a faixa do aviso
+      // ficava com o estado velho (medido em 10/12/2026 - o ultimo RETORNO nao atualizou a faixa).
+      PowerState bandState;
+
+      if (notifier.takePublishedBand(bandState)) {
+         lastVisualState = bandState;
+         visualStateKnown = true;
+      }
    }
 
    // Etapa 11a: exactly one boot notice per boot, sent as soon as Telegram is reachable.
    serviceBootNotice();
 
    serviceVisualNotice();
+
+   // Achado F34: a exclusao do sticker de RETORNO anterior e' ADIADA para depois do aviso (fora do
+   // caminho critico). Roda com o chat livre (sem sequencia em voo e sem retry de envio pendente) e, numa
+   // falha transitoria, volta so' depois de RET_DELETE_RETRY_MS - sem isso o id pendente viraria uma
+   // requisicao por passo do loop. Nao usa o gate dos envios de proposito: essa limpeza nunca pode
+   // atrasar /s, /reboot ou /ota.
+   if (persisted.tgPhase == TG_PHASE_NONE && !telegramRetryWaiting() &&
+       static_cast<int32_t>(millis() - retCleanupNextMillis) >= 0) {
+      if (!notifier.serviceStickerCleanup()) {
+         retCleanupNextMillis = millis() + RET_DELETE_RETRY_MS;
+
+         Serial.printf("[%lu] TG: DEL_RET adiado falhou (transitorio); nova tentativa em %lums\n", static_cast<unsigned long>(millis()),
+                       static_cast<unsigned long>(RET_DELETE_RETRY_MS));
+      }
+   }
+
    serviceStickerMaint();
 
    // Boot-record checkpoint every BOOT_RECORD_CHECKPOINT_MS (NVS, ~20 B per commit): it is the
@@ -2086,12 +2307,25 @@ void loop() {
       // Telegram state (diagnostic): the persisted phase, the ids the notifier is tracking, the event
       // queue (F11: pendingRede/segundo) and the visual queue. This is what proves a sequence finished
       // (phase=none), which stickers exist and whether a FALTA+RETORNO pair is still waiting.
+      //
+      // Achado F36: `espelho` e' o estado da ultima faixa publicada (RAM) - e' ele que decide se a proxima
+      // transicao e' novidade. "-" = nenhuma faixa publicada nesta sessao.
+      char mirror[8];
+
+      if (visualStateKnown) {
+         snprintf(mirror, sizeof(mirror), "%d%d%d%d", lastVisualState.redeDisponivel ? 1 : 0, lastVisualState.alimentacaoRede ? 1 : 0,
+                  lastVisualState.alimentacaoOffgrid ? 1 : 0, lastVisualState.alimentacaoGerador ? 1 : 0);
+      } else {
+         snprintf(mirror, sizeof(mirror), "-");
+      }
+
       Serial.printf("[%lu] TG estado: fase=%s pending=%d notified=%d force=%d faseStuck=%d redePend=%d segundo=%d fallSticker=%ld "
-                    "retSticker=%ld visualFila=%u (perdidos=%u) bootMsg=%ld visualMsg=%ld\n",
+                    "retSticker=%ld retApagar=%ld visualFila=%u (perdidos=%u) faixa=%u espelho=%s bootMsg=%ld visualMsg=%ld\n",
                     static_cast<unsigned long>(millis()), phaseName(persisted.tgPhase), persisted.tgPending ? 1 : 0, persisted.tgNotifiedRede ? 1 : 0,
                     persisted.tgForceNotify ? 1 : 0, tgPhaseStuck ? 1 : 0, persisted.tgPendingRede ? 1 : 0, persisted.tgPending2 ? 1 : 0,
                     static_cast<long>(persisted.lastFallStickerId), static_cast<long>(persisted.lastReturnStickerId),
-                    static_cast<unsigned>(persisted.visualQueue.count), static_cast<unsigned>(persisted.visualQueue.dropped),
+                    static_cast<long>(persisted.retDeletePendingId), static_cast<unsigned>(persisted.visualQueue.count),
+                    static_cast<unsigned>(persisted.visualQueue.dropped), static_cast<unsigned>(persisted.visualCarrierKind), mirror,
                     static_cast<long>(persisted.lastBootMessageId), static_cast<long>(persisted.lastVisualMessageId));
       Serial.printf("[%lu] LOOP: maior intervalo entre amostras = %lums (nominal %ums)\n", static_cast<unsigned long>(millis()),
                     static_cast<unsigned long>(maxSampleGap), static_cast<unsigned>(INPUT_SAMPLE_MS));

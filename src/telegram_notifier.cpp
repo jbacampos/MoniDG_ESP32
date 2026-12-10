@@ -12,6 +12,7 @@
 #include "tg_poll_backoff.h"
 #include "tg_random.h"
 #include "time_source.h"
+#include "visual_line.h"
 
 namespace {
 // Ponte entre a fila PURA de avisos (include/tg_event_queue.h) e os campos persistidos em
@@ -382,6 +383,12 @@ void TelegramNotifier::stepDelOld() {
    // can_delete_messages). An outright refusal used to keep the sequence parked in DEL_OLD
    // forever - and with it the getUpdates() poll, so /reboot and /ota went dead while
    // ThingsBoard kept working. A transient failure still keeps the id and the phase.
+   //
+   // Achado F34: SO' o sticker da FALTA e' apagado aqui. A exclusao do sticker de RETORNO anterior saiu
+   // do caminho critico do aviso: ela nao e' necessaria para o "FALTOU LUZ!" sair e, em 09/12/2026
+   // 19:31, custou 12,3 s (NO_DATA_TIMEOUT de 6,6 s + espera de 3 s + nova tentativa de 2,7 s) entre a
+   // confirmacao da queda (59,9 s) e o sticker do aviso (81,9 s). O id fica em retDeletePendingId e
+   // serviceStickerCleanup() o resolve quando a sequencia terminar.
    const int32_t fallTarget = state_->lastFallStickerId;
    bool fallDeleted = false;
    if (!resolveStickerDelete(state_->lastFallStickerId, "DEL_FALL", &fallDeleted)) {
@@ -389,15 +396,47 @@ void TelegramNotifier::stepDelOld() {
    }
    retireStickerEvent(state_->fallMaint, fallTarget, fallDeleted);
 
-   const int32_t retTarget = state_->lastReturnStickerId;
-   bool retDeleted = false;
-   if (!resolveStickerDelete(state_->lastReturnStickerId, "DEL_RET", &retDeleted)) {
-      return;
-   }
-   retireStickerEvent(state_->returnMaint, retTarget, retDeleted);
-
    state_->tgPhase = TG_PHASE_SEND_FALL;
    save();
+}
+
+bool TelegramNotifier::serviceStickerCleanup() {
+   if (state_ == nullptr || telegram_ == nullptr) {
+      return true;
+   }
+
+   if (state_->retDeletePendingId <= 0) {
+      return true; // nada pendente
+   }
+
+   // Nunca no meio de uma sequencia: a ordem no chat (aviso -> espelho) e o heap do TLS sao dela.
+   if (state_->tgPhase != TG_PHASE_NONE) {
+      return true;
+   }
+
+   if (WiFi.status() != WL_CONNECTED) {
+      return true; // sem link nao ha o que tentar; o id continua persistido
+   }
+
+   const int32_t target = state_->retDeletePendingId;
+
+   // O slot do RETORNO pode ja' ter sido reutilizado por um RETORNO novo: nesse caso o evento atual NAO
+   // pode ser aposentado (perderia a associacao sticker <-> texto dele). O sticker antigo simplesmente
+   // fica no chat.
+   const bool slotIsTarget = (state_->returnMaint.stickerId == target);
+
+   bool deleted = false;
+   if (!resolveStickerDelete(state_->retDeletePendingId, "DEL_RET", &deleted)) {
+      return false; // transitorio: o id continua persistido e o chamador agenda a nova tentativa
+   }
+
+   if (slotIsTarget) {
+      retireStickerEvent(state_->returnMaint, target, deleted);
+   }
+
+   state_->retDeletePendingId = 0;
+   save();
+   return true;
 }
 
 bool TelegramNotifier::resolveStickerDelete(int32_t &id, const char *label, bool *deleted) {
@@ -475,6 +514,14 @@ void TelegramNotifier::stepSendFall() {
    }
 
    state_->lastFallStickerId = messageId;
+
+   // Achado F34: o sticker de RETORNO anterior NAO e' apagado antes do aviso e nao perde o id - ele passa
+   // para a exclusao ADIADA (serviceStickerCleanup), que roda com a sequencia terminada. Antes o id era
+   // zerado aqui, portanto a limpeza tinha de acontecer dentro do DEL_OLD, no caminho critico do aviso.
+   if (state_->lastReturnStickerId > 0 && state_->retDeletePendingId <= 0) {
+      state_->retDeletePendingId = state_->lastReturnStickerId;
+   }
+
    state_->lastReturnStickerId = 0;
 
    // A new FALTA event starts its own maintenance cycle from the API-confirmed send instant.
@@ -491,10 +538,15 @@ void TelegramNotifier::stepSendFall() {
 void TelegramNotifier::stepTextFall() {
    const uint32_t tText = millis();
 
-   Serial.printf("[%lu] TG: TEXT_FALL inicio\n", static_cast<unsigned long>(tText));
+   Serial.printf("[%lu] TG: TEXT_FALL inicio\n", static_cast<unsigned long>(millis()));
+
+   // Achado F35: o texto do aviso leva a faixa de estado no FIM, na MESMA mensagem. Assim a faixa continua
+   // sendo a ultima coisa do chat (ordem F16) sem mensagem extra, e a reducao dos 36 h a remove junto com
+   // o texto antigo.
+   const String base = buildMessage(false);
 
    int32_t textId = 0;
-   const bool ok = telegram_->sendText(buildMessage(false), textId);
+   const bool ok = telegram_->sendText(withVisualBand(base, state_->power), textId);
 
    Serial.printf("[%lu] TG: TEXT_FALL resultado=%s message_id=%ld duracao=%lums\n", static_cast<unsigned long>(millis()), ok ? "OK" : "FALHA",
                  static_cast<long>(textId), static_cast<unsigned long>(millis() - tText));
@@ -507,6 +559,8 @@ void TelegramNotifier::stepTextFall() {
    // duracao: o texto cabe em StickerEvent::shortText e o armazenamento longo nao e' usado.
    state_->fallMaint.textId = textId;
    buildShortText(false, state_->fallMaint.shortText, sizeof(state_->fallMaint.shortText));
+
+   adoptVisualCarrier(textId, base);
 
    finishSequence(false);
 }
@@ -551,8 +605,12 @@ void TelegramNotifier::stepTextRet() {
 
    Serial.printf("[%lu] TG: TEXT_RET duracao da queda=%s\n", static_cast<unsigned long>(millis()), hasDuration ? duration : "desconhecida");
 
+   // Achado F35: a faixa dos LEDs vai no FIM do texto do RETORNO (uma mensagem so'), inclusive com a
+   // duracao da queda antes dela.
+   const String base = buildMessage(true);
+
    int32_t textId = 0;
-   const bool ok = telegram_->sendText(buildMessage(true), textId);
+   const bool ok = telegram_->sendText(withVisualBand(base, state_->power), textId);
 
    Serial.printf("[%lu] TG: TEXT_RET resultado=%s message_id=%ld duracao=%lums\n", static_cast<unsigned long>(millis()), ok ? "OK" : "FALHA",
                  static_cast<long>(textId), static_cast<unsigned long>(millis() - tText));
@@ -580,6 +638,8 @@ void TelegramNotifier::stepTextRet() {
       Serial.printf("[%lu] TG: textos longos cheios; entrada mais antiga descartada (dropped=%u)\n", static_cast<unsigned long>(millis()),
                     static_cast<unsigned>(state_->longTexts.dropped));
    }
+
+   adoptVisualCarrier(textId, base);
 
    finishSequence(true);
 }
@@ -617,6 +677,55 @@ String TelegramNotifier::buildMessage(bool returnOfEnergy) const {
    snprintf(buffer, sizeof(buffer), "O %s Sr. %s %s:\n%s %s %s\n%s %s%s", adjective, person, verb, emoji, text, emoji, EMOJI_CLOCK, when, outage);
 
    return String(buffer);
+}
+
+String TelegramNotifier::withVisualBand(const String &base, const PowerState &s) const {
+   char band[VISUAL_BAND_MAX];
+   visualLine(s, band, sizeof(band));
+
+   char text[VISUAL_CARRIER_BASE_MAX + VISUAL_BAND_MAX + 2];
+   composeVisualText(base.c_str(), band, text, sizeof(text));
+
+   return String(text);
+}
+
+void TelegramNotifier::adoptVisualCarrier(int32_t messageId, const String &base) {
+   if (messageId <= 0) {
+      return;
+   }
+
+   // Uma faixa AVULSA anterior (mensagem so' com os LEDs) fica redundante agora que o aviso carrega a faixa:
+   // ela entra na exclusao adiada ja' existente (visualDeletePendingId, resolvida por serviceVisualNotice).
+   // A faixa dentro de um aviso ANTERIOR e' historico do chat: fica ate' a reducao dos 36 h.
+   if (visualSupersededStandalone(state_->lastVisualMessageId, state_->visualCarrierKind, messageId) &&
+       state_->visualDeletePendingId == 0) {
+      state_->visualDeletePendingId = state_->lastVisualMessageId;
+   }
+
+   state_->lastVisualMessageId = messageId;
+   state_->visualCarrierKind = static_cast<uint8_t>(VISUAL_CARRIER_ALERT);
+   snprintf(state_->visualCarrierBase, sizeof(state_->visualCarrierBase), "%s", base.c_str());
+
+   // A faixa do aviso mostra o estado ATUAL (foi composta de state_->power ao enviar), portanto tudo o que
+   // estava esperando na fila e' mais VELHO do que o chat ja' mostra: publicar aquilo reescreveria a faixa
+   // com um estado que ja' passou (achado F36). O historico cronologico fica nos avisos e no ThingsBoard.
+   state_->visualQueue.clear();
+
+   // O espelho do chat em main.cpp precisa saber que a linha enviada foi esta (achado F36): sem isso uma
+   // transicao que voltasse ao estado da ultima faixa avulsa seria descartada como duplicata.
+   publishedBand_ = state_->power;
+   publishedBandValid_ = true;
+}
+
+bool TelegramNotifier::takePublishedBand(PowerState &out) {
+   if (!publishedBandValid_) {
+      return false;
+   }
+
+   publishedBandValid_ = false;
+   out = publishedBand_;
+
+   return true;
 }
 
 void TelegramNotifier::retireStickerEvent(StickerEvent &slot, int32_t targetId, bool deleted) {

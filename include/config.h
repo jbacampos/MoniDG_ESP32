@@ -40,7 +40,7 @@ constexpr uint32_t WIFI_RETRY_MS = 10000;
 // identidade da origem, para que o log de bancada seja comparavel ao do ESP8266.
 // -----------------------------------------------------------------------------
 
-constexpr char FIRMWARE_VERSION[] = "1.7.7";
+constexpr char FIRMWARE_VERSION[] = "1.7.9";
 constexpr char DEVICE_ID[] = "DG-01";
 constexpr char FIRMWARE_STAGE[] = "Etapa 12 - OTA (github) e aviso de boot";
 
@@ -193,8 +193,20 @@ constexpr uint32_t TELEGRAM_CONNECT_TIMEOUT_MS = 1500;
 constexpr unsigned long TLS_HANDSHAKE_TIMEOUT_S = 10;
 
 // Deadline para ler uma resposta HTTP inteira. Em campo, respostas do Telegram chegaram ate ~6 s
-// depois do pedido. Mantido em 6000 ms de proposito: nao voltar para 1500 ms.
-constexpr uint32_t TELEGRAM_RESPONSE_TIMEOUT_MS = 6000UL;
+// depois do pedido. NAO voltar para 1500 ms.
+//
+// Achado F34 (09/12/2026 19:31): 6000 ms cortou respostas que estavam chegando - o `sendSticker` da FALTA
+// foi confirmado com `body=5094ms` e o texto com `body=4802ms`, ou seja, a cauda legitima encosta no
+// limite. Quando ele vence com a requisicao ja' escrita, o resultado fica AMBIGUO (o Telegram pode ter
+// executado) e a retentativa duplica a mensagem. 8000 ms da' folga para a cauda sem alongar o bloqueio do
+// loop quando o link esta' realmente morto (a escrita parcial continua abortando na hora).
+constexpr uint32_t TELEGRAM_RESPONSE_TIMEOUT_MS = 8000UL;
+
+// Teto do corpo de uma resposta HTTP (bytes). Sem teto, um corpo gigante ou malformado consumia heap
+// fragmentado ate' o limite de memoria, numa placa que precisa de ~130 KiB livres para o handshake TLS.
+// As respostas do Telegram ficam na casa de centenas de bytes; o getUpdates com backlog e' o maior caso e
+// cabe com folga neste teto.
+constexpr uint32_t TELEGRAM_RESPONSE_BODY_MAX = 16384UL;
 
 // Espacamento minimo entre o FIM de uma requisicao e o INICIO da proxima quando a conexao TLS
 // persistente vai ser REUSADA. Aplicado apenas no reuso: conexao nova nunca e atrasada. 0 desliga.
@@ -202,6 +214,11 @@ constexpr uint32_t TELEGRAM_REUSE_MIN_GAP_MS = 700;
 
 // Politica de retentativa (3 s -> 6 s -> 12 s -> 24 s -> 48 s -> 60 s, teto) e salto ao teto em
 // "falha lenta": as constantes e a funcao pura vivem em include/tg_poll_backoff.h (harness host).
+
+// Intervalo entre tentativas da EXCLUSAO ADIADA do sticker de RETORNO anterior (achado F34). Ela roda
+// fora do caminho critico do aviso e nao usa o gate dos envios: uma falha dela nao pode atrasar o poll
+// de comandos (/s, /reboot, /ota).
+constexpr uint32_t RET_DELETE_RETRY_MS = 30000UL;
 
 // O `parameters.retry_after` (429) do Telegram e respeitado, mas limitado para um valor absurdo nao
 // estacionar o notificador por horas.

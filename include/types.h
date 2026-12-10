@@ -188,6 +188,13 @@ struct VisualQueue {
       head = static_cast<uint8_t>((head + 1) % VISUAL_QUEUE_CAP);
       --count;
    }
+
+   // Estado MAIS NOVO da fila (o fim). A faixa de estado e' um espelho da linha dos LEDs (achado F35): ela
+   // e' uma linha so' que sera' reescrita, portanto publicar os estados intermediarios de uma rajada
+   // gastaria requisicoes sem mudar o que o operador ve no fim. nullptr com a fila vazia.
+   const PowerState *back() const {
+      return (count == 0) ? nullptr : &items[(head + count - 1) % VISUAL_QUEUE_CAP];
+   }
 };
 
 // Sticker maintenance (FALTA / RETORNO): after STICKER_DELETE_START_S the sticker is deleted and,
@@ -365,6 +372,23 @@ struct StickerEditQueue {
 // safe margin for a longer owner/repo.
 constexpr size_t OTA_ASSET_URL_MAX = 128;
 
+// O que a mensagem que carrega a faixa de estado (os quatro LEDs) e' hoje (achado F35, 10/12/2026).
+//
+// A faixa e' publicada no FIM da mensagem que a carrega - normalmente o texto do aviso FALTA/RETORNO, que
+// passa a ser uma mensagem so' ("FALTOU LUZ! ..." + faixa). Isso mantem a faixa como a ultima coisa do
+// chat (ordem F16) sem mensagens extras e faz a faixa desaparecer junto com o aviso quando ele e' reduzido
+// aos 36 h (sticker apagado + texto simplificado). Quando nao ha' aviso valido (primeira linha da sessao,
+// ou a ancora foi reduzida/perdida), a faixa e' uma mensagem propria (STANDALONE).
+enum VisualCarrierKind : uint8_t {
+   VISUAL_CARRIER_NONE = 0,       // nenhuma mensagem carrega a faixa agora
+   VISUAL_CARRIER_STANDALONE = 1, // mensagem so' com a faixa (sem texto-base)
+   VISUAL_CARRIER_ALERT = 2       // texto de um aviso (FALTA/RETORNO ou de boot), com a faixa no fim
+};
+
+// Texto-base da mensagem-ancora (sem a faixa). O aviso usa um buffer de 360 B em
+// TelegramNotifier::buildMessage(); 384 B deixam margem sem crescer o state.bin alem do necessario.
+constexpr size_t VISUAL_CARRIER_BASE_MAX = 384;
+
 struct PersistedState {
    bool validReliable = false;
    PowerState power{};
@@ -473,6 +497,26 @@ struct PersistedState {
    // Texto simplificado COM a duracao (nao cabe em StickerEvent::shortText - ver o comentario do
    // StickerLongTextStore). Indexado pelo textId da mensagem.
    StickerLongTextStore longTexts{};
+
+   // --- Appended by firmware 1.7.8 (achado F34: limpeza fora do caminho critico) ---
+   //
+   // Sticker de RETORNO da queda ANTERIOR cuja exclusao foi ADIADA. Apagar esse sticker nao e' necessario
+   // para o aviso da FALTA nova chegar ao chat, e no ensaio de 09/12/2026 19:31 essa exclusao foi o maior
+   // bloqueio entre a confirmacao da queda (59,9 s) e o "FALTOU LUZ!" (76,3 s): `DEL_RET` gastou 12,3 s
+   // (NO_DATA_TIMEOUT de 6,6 s + espera de 3 s + nova tentativa de 2,7 s). O id fica aqui ate' o chat
+   // ficar livre no fim da sequencia (TelegramNotifier::serviceStickerCleanup). Appended at the END to
+   // keep every earlier field offset: o state.bin de 1.7.7 (1244 B) e' um prefixo exato deste layout.
+   int32_t retDeletePendingId = 0;
+
+   // --- Appended by firmware 1.7.9 (achado F35: a faixa de estado viaja com o aviso) ---
+   //
+   // A faixa dos LEDs passou a ser o ULTIMO trecho da mensagem que a carrega, para continuar sendo a ultima
+   // coisa do chat (ordem F16). `visualCarrierKind` diz o que e' essa mensagem e `visualCarrierBase` guarda
+   // o texto dela SEM a faixa, para uma transicao poder reeditar o mesmo texto com a faixa nova. So' a
+   // faixa MAIS NOVA e' alterada; as anteriores ficam como historico dentro do aviso respectivo e
+   // desaparecem quando o aviso e' reduzido aos 36 h. Appended at the END (1248 B e' prefixo exato).
+   uint8_t visualCarrierKind = 0; // VisualCarrierKind
+   char visualCarrierBase[VISUAL_CARRIER_BASE_MAX] = {0};
 };
 
 // Reason of a boot/reboot. The CODE is the STABLE value published (as a NUMBER) to ThingsBoard

@@ -27,6 +27,24 @@ public:
    // Runs at most one delivery step when Telegram is reachable.
    void update();
 
+   // Achado F36 (10/12/2026): a faixa publicada DENTRO do aviso tambem e' uma linha do chat. `main.cpp`
+   // mantem um espelho em RAM (`lastVisualState`) do que a ultima faixa mostra, para nao publicar uma
+   // duplicata; sem esta informacao o espelho ficava com o estado da ultima faixa AVULSA e uma transicao
+   // que voltasse exatamente aquele estado era descartada como duplicata - a faixa do aviso ficava para
+   // tras (medido no ensaio de 10/12/2026: o ultimo RETORNO nao atualizou a faixa). Devolve o estado da
+   // faixa publicada desde a ultima consulta; RAM only (um reboot publica o estado atual no aviso de boot).
+   bool takePublishedBand(PowerState &out);
+
+   // Exclusao ADIADA do sticker de RETORNO da queda anterior (achado F34). Apagar esse sticker nao e'
+   // necessario para o aviso da FALTA nova sair, mas no ensaio de 09/12/2026 19:31 essa exclusao ficou
+   // entre a confirmacao da queda e o "FALTOU LUZ!" por 12,3 s (NO_DATA_TIMEOUT + retry). Aqui ela roda
+   // so' com a sequencia terminada e fora do caminho critico. No-op quando nao ha id pendente.
+   //
+   // Devolve true quando nao ha nada pendente ou a exclusao foi resolvida; false SO' numa falha
+   // transitoria, para o chamador agendar a proxima tentativa (sem isso o id pendente seria tentado em
+   // todo passo do loop - cada tentativa e' um HTTPS bloqueante).
+   bool serviceStickerCleanup();
+
 private:
    Telegram *telegram_ = nullptr;
    StateStore *store_ = nullptr;
@@ -43,6 +61,10 @@ private:
    // Diagnostic-only: millis() when the current Telegram sequence started.
    // Never persisted, never used for control flow.
    uint32_t seqStartMillis_ = 0;
+
+   // Achado F36: estado da faixa que o ultimo aviso publicou (RAM only, consumido por takePublishedBand()).
+   PowerState publishedBand_{};
+   bool publishedBandValid_ = false;
 
    // Retry gate, RAM only (a reboot resumes the persisted phase and retries immediately).
    // It keeps a failing step from being repeated on every loop pass: nextAttemptMillis_ is the
@@ -82,6 +104,14 @@ private:
    // Moves a slot's still-owed text edit into the persisted edit queue (the slot is about to be
    // reused by a newer event) and clears the slot. Never loses the sticker<->text association.
    void retireStickerEvent(StickerEvent &slot, int32_t targetId, bool deleted);
+
+   // Achado F35: o aviso FALTA/RETORNO e' publicado com a faixa dos LEDs no FIM (uma mensagem so'), para
+   // a faixa continuar sendo a ultima coisa do chat e sumir junto com o aviso na reducao dos 36 h.
+   String withVisualBand(const String &base, const PowerState &s) const;
+
+   // A mensagem recem-publicada passa a ser a ancora da faixa: guarda o texto-base (sem a faixa), descarta
+   // a faixa avulsa anterior (mensagem so' com os LEDs) e as fotos da fila que repetem este estado.
+   void adoptVisualCarrier(int32_t messageId, const String &base);
 
    String buildMessage(bool returnOfEnergy) const;
    // Texto substituto do evento atual em state_->tgTimestamp (instante original, nunca o da edicao):

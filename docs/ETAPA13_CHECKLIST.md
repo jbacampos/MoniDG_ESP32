@@ -178,6 +178,9 @@ correcao de F7) e `%TEMP%\cap_regressao.txt` (08:57:23 -> 09:04).
   transicao mais nova esperando**; com a fila vazia ele e' descartado
   (`TG: snapshot da queda descartado (fila vazia; o chat ja mostra o estado atual)`). Sem nenhuma linha
   enviada ainda o snapshot continua valendo. `testVisualSendDecision()` +3 verificacoes.
+  **Substituido no achado F33 (secao 16)**: com a espera do F16 a premissa "fila vazia => chat ja' mostra
+  o estado atual" deixou de valer e o descarte passou a esconder justamente a FALTA; a regra agora e'
+  `visualEnqueuePlan()`.
 - Build: `SUCCESS`, 0 warnings, Flash 1.058.501 B (67,3%), RAM 50.712 B (15,5%); `dist/MoniDG.bin` =
   **1.065.072 B**.
 
@@ -466,4 +469,217 @@ do ATS: após a rede voltar, ThingsBoard e a linha de LEDs devem mostrar o estad
 de FALTA; (c) ligar o aparelho com os contatos oscilando por mais de 1 s: o estado publicado deve convergir
 para o real; (d) apagar um sticker cuja mensagem já não é editável (antiga) - o job deve sair da fila com
 `edicao descartada` em vez de repetir.
+## 16. Correcao F33 - o espelho de estado do chat nao publicava a queda (10/12/2026)
+
+Falha observada no ensaio de bancada com a 1.7.7 (build `Dec  9 2026 18:20:06`): **o chat nunca mostrou a
+linha de LEDs do apagao** e, no retorno, a linha nova tambem nao saiu. A queda e o retorno em si (sticker +
+texto) chegaram corretamente - o defeito era so' do espelho de estado.
+
+Log do ensaio (trecho):
+
+```
+[22649] Transicao confirmada: rede=0 alim_rede=0 offgrid=0 gerador=0
+[22649] REDE: queda detectada (graca 15000ms) ts kind=Epoch value=1796853536
+[22818] TG: LEDs aguardando o aviso da queda (graca=1 fase=none fila=0)
+[37659] REDE: FALTA confirmada (graca vencida) ts kind=Epoch value=1796853536
+[37745] TG: snapshot da queda descartado (fila vazia; o chat ja mostra o estado atual)   <- defeito
+...
+[124586] TG: TRANSICAO rede=1
+[125084] TG: LEDs aguardando o aviso da queda (graca=0 fase=send_ret fila=0)              <- nada enfileirado
+[182831] TG estado: ... visualMsg=1154                                                   <- a linha do boot
+```
+
+| # | Achado | Como ficou |
+|---|---|---|
+| F33 | **O espelho de estado descartava justamente a FALTA.** `handleTransition()` retorna na transicao `rede 1 -> 0` (ela so' abre a carencia) e **nao** enfileira a linha visual; a unica linha capaz de publicar o apagao era o snapshot retro-datado de `serviceRedeFailGrace()`. Mas `visualBackDatedAccepted()` (F7, 1.7.5) descarta o snapshot quando a fila esta' **vazia**, supondo que "fila vazia => o chat ja' mostra o estado atual". Isso valia enquanto o espelho era publicado na hora; desde a espera do F16 (`visualHoldPending`) **nada e' enviado durante a carencia**, portanto a fila vazia passou a significar o contrario: que a FALTA era a **unica** linha faltando. Pior: no RETORNO a linha era suprimida como **duplicata** do espelho velho (o espelho continuava em `rede=1`, exatamente o estado de volta), entao o chat nunca registrava o apagao - `visualMsg` ficou em `1154` a sessao inteira | nova regra pura `visualEnqueuePlan()` (`include/tg_maint.h`), usada pelos dois caminhos (`enqueueVisual()` e `enqueueVisualSnapshot()`), com tres desfechos: **Skip** (fila vazia + espelho conhecido + mesmo estado), **Append** (entra no fim) e **Prepend** (snapshot retro-datado **somente** quando uma transicao confirmada dentro da janela - o ATS comutou - ja' pos um estado mais **novo** na fila: `redeGraceSubEventRecorded`). Com a fila vazia o snapshot agora **entra**, publicando o apagao depois do aviso (ordem F16 preservada) |
+| F33 - efeito na queda | `FALTOU LUZ!` (sticker + texto) e, em seguida, a linha `⚪ ⚪ ⚪ ⚪`; `visualMsg` novo e o anterior apagado |
+| F33 - efeito no retorno | o espelho ja' esta' em `rede=0`, entao a linha do retorno **nao** e' mais duplicata: `A LUZ VOLTOU!` e depois a linha com `🟢` |
+| F33 - F7 preservado | quando o ATS comuta durante a janela, o snapshot vai para a **frente** (`Prepend`) e a ultima linha continua sendo o **estado atual** (caso medido em 09/12 11:39) |
+| F33 - queda transitoria | inalterado: a carencia cancelada nao chama o snapshot, entao um piscar de rede nao publica linha nenhuma |
+| F33 - sobras anteriores | se havia uma linha anterior a queda ainda na fila (ex.: a do boot), o snapshot entra **depois** dela (`Append`), preservando a ordem cronologica - caso que o `pushFront` cego inverteria |
+| F33 - log | `TG: snapshot da queda dispensado (nada pendente e o chat ja mostra este estado)` (so' quando nada falta') e `TG: fila visual cheia; snapshot da queda coalescido (dropped=N)` |
+
+| Item | Valor |
+|---|---|---|
+| Harness | `testVisualSendDecision()` trocou as 3 verificacoes de `visualBackDatedAccepted` por 7 de `visualEnqueuePlan` (Skip/Append/Prepend, inclui o caso da fila vazia e o das sobras anteriores) - **870 verificacoes, 0 falhas** (831 sem ArduinoJson) |
+| Build | `SUCCESS`, 0 warnings, Flash 1.067.953 B (67,9%), RAM 51.208 B (15,6%) |
+| Persistencia | `state.bin` 1244 B e `pending.bin` RDG2 inalterados - `VisualQueue` e `PersistedState` sem mudanca de layout |
+| Contrato TB | inalterado (a fila visual nunca foi para o ThingsBoard) |
+
+**A confirmar em placa**: (a) queda de ~40 s no jumper do GPIO25 com a queda confirmada - depois do
+`FALTOU LUZ!` deve entrar a linha `⚪ ⚪ ⚪ ⚪` e o log mostrar `LEDs enviados rede=0`; (b) soltar o jumper -
+depois de `A LUZ VOLTOU!` deve entrar a linha com `🟢` e `LEDs antigos apagados`, sem `fila=0` no log de
+espera; (c) queda de ~5 s com comutacao do ATS: a linha deve fechar no estado normalizado (nunca no estado
+da queda); (d) conferir que `TG estado: ... visualMsg=` muda em toda queda e todo retorno.
+
+Observacao do mesmo ensaio (nao e' defeito desta correcao): a tentativa de `sendSticker` as 18:59 caiu em
+`[E][WiFiClientSecure.cpp:144] connect(): start_ssl_client: -1` - falha do `connect()` do core 2.0.17 (mesma
+familia do F9, `-76`), sem relacao com heap (194.260 B livres). O retry de 3 s da F17 recuperou na primeira
+tentativa (`SEND_RET resultado=OK ... duracao=5564ms`), como projetado.
+
+## 17. Correcao F34 - aviso de queda demorado e faixa de estado DUPLICADA (10/12/2026)
+
+Ensaio de bancada com a 1.7.7 (`build=Dec  9 2026 19:12:47`): o aviso da queda demorou **27,0 s** depois de
+confirmado e o chat ficou com **duas faixas de LEDs**. A queda foi detectada em 44,9 s e confirmada
+(carencia de 15 s) em 59,9 s; o `FALTOU LUZ!` (sticker + texto) so' saiu em 81,9-87,4 s, e a faixa em 100,4 s.
+
+```text
+[44861] Transicao confirmada: rede=0 ...            <- queda
+[59883] REDE: FALTA confirmada (graca vencida)     <- carencia vencida
+[60888] TG: DEL_FALL inicio id=1155
+[63699] TG: DEL_RET inicio id=1157                  <- exclusao do sticker de RETORNO ANTERIOR
+[70293] TG HTTP: deleteMessage ... first_byte=NONE ... result=NO_DATA_TIMEOUT
+[70340] TG: retry fase=del_old tentativa=1 em=3000ms
+[73357] TG: DEL_RET inicio id=1157                  <- 12,3 s perdidos ANTES do aviso
+[76324] TG: SEND_FALL inicio                        <- o sticker da FALTA
+[82063] TG: TEXT_FALL inicio                        <- o texto
+[87431] TG: FALTA concluida total=26993ms
+[87576] TG DIAG: sendMessage write_ret=240          <- faixa #1: saiu inteira, resposta perdida
+[94134] TG HTTP: sendMessage ... result=NO_DATA_TIMEOUT
+[97175] TG: sendMessage inicio                      <- faixa #2 (a MESMA linha, enviada de novo)
+[100092] TG: sendMessage ... result.message_id=1165 <- a #1 (1164) ficou orfa no chat
+```
+
+
+
+| # | Achado | Como ficou |
+|---|---|---|
+| F34a | **A exclusao do sticker de RETORNO anterior estava no caminho critico do aviso.** `stepDelOld()` apagava FALTA e RETORNO antes de `SEND_FALL`, e a exclusao do RETORNO gastou 12,3 s (NO_DATA_TIMEOUT de 6,6 s + espera de 3 s + nova tentativa de 2,7 s) - 46% do atraso depois da confirmacao. Apagar o sticker do RETORNO anterior nao e' necessario para o "FALTOU LUZ!" sair | `stepDelOld()` apaga SO' o sticker da FALTA. O id do RETORNO anterior passa para o campo persistido **`retDeletePendingId`** (apendice de `PersistedState`, 1244 -> 1248 B) em `stepSendFall()`, e `TelegramNotifier::serviceStickerCleanup()` o resolve **depois** da sequencia, com o chat livre (`tgPhase=NONE`, sem retry pendente). Falha transitoria agenda a proxima tentativa pela mesma curva F15/F17; slot de RETORNO ja' reutilizado nao e' aposentado (o vinculo sticker <-> texto do evento novo se mantem) |
+| F34b | **Envio repetido depois de resposta perdida duplicava a mensagem.** O `request()` devolvia um unico `bool`, entao "nao saiu" e "saiu sem resposta" eram indistinguiveis. A faixa de LEDs saiu com `write_ret=240` (requisicao inteira aceita pelo TLS), a resposta nao chegou em 6 s e o retry criou outra mensagem; o `message_id` da primeira nunca foi lido, portanto ela nao podia ser apagada. A prova de que o servidor executa sem responder esta' no mesmo log: a exclusao de `1161` deu timeout e a repeticao respondeu `message to delete not found` | `include/tg_transport.h` (novo, puro e coberto pelo harness): `classifyTgRequest()` -> **Confirmed / Ambiguous / NotSent**. `Telegram::request()` devolve esse veredito (`lastTransport()`), `AMBIGUO` sai no log explicitamente (`... transporte=AMBIGUO`), e a escrita PARCIAL aborta na hora (`ESCRITA_PARCIAL`, sem esperar o deadline). Os pedidos que MUDAM o chat usam conexao TLS nova (`allowReuse=false`): o handshake concluido prova que o peer esta' vivo imediatamente antes do envio, eliminando a classe "socket keep-alive morto + escrita aceita + zero bytes" |
+| F34c | **A faixa de estado era recriada a cada atualizacao** ("envia nova + apaga a anterior"), modelo que nao sobrevive a um resultado ambiguo: sem o id, a faixa anterior fica orfa | a faixa passa a ser publicada como EDICAO de uma **mensagem-ancora** (`lastVisualMessageId`) - **idempotente**, segura de repetir. `visualPublishStep()`/`tgEditOutcome()` (puros) decidem: `Edited`/`AlreadyText` = aplicado, `Gone` = ancora perdida (libera o id e republica na passagem seguinte), `Failed` = repete sem criar mensagem. A ancora deixou de ser uma faixa editada para sempre: a secao 18 (F35) mostra que ela passou a ser a **mensagem do aviso** |
+| F34d | **`getUpdates()` entrava entre a falha de um envio e a retentativa**: um poll de 2,6 s no meio da sequencia | `handleTelegramCommands()` nao faz poll enquanto `telegramRetryWaiting()` estiver ativo (o envio pendente tem prioridade) |
+| F34e | **O deadline de 6 s cortava respostas legitimas**: o sticker da FALTA foi confirmado com `body=5094ms` e o texto com `4802ms`; vencer o deadline com a requisicao ja' escrita e' justamente o caso ambiguo | `TELEGRAM_RESPONSE_TIMEOUT_MS` 6000 -> **8000 ms**, com teto de corpo `TELEGRAM_RESPONSE_BODY_MAX` (16 KiB) em `readBodyInto()` |
+
+
+| Item | Valor |
+|---|---|
+| Harness | `testTgTransport()` novo (`classifyTgRequest`, `tgTransportName`, `visualPublishStep`, `tgEditOutcome`) e `testVisualBand()` (secao 18) - **975 verificacoes, 0 falhas** (936 sem ArduinoJson) |
+| Build | `SUCCESS`, 0 warnings, Flash 1.071.021 B (68,1%), RAM 51.616 B (15,8%) |
+| Persistencia | `PersistedState` 1244 -> **1248** -> **1636 B** (secao 18); 1244 e 1248 reconhecidos como prefixos legados (`state.bin` migra no primeiro save) |
+| Artefato | `dist/MoniDG.bin` 1.077.600 B (MD5 `4F6D989B...`) |
+| Diagnostico | `TG estado: ... retSticker=N retApagar=N visualFila=... faixa=N bootMsg=N visualMsg=N` (`retApagar` = exclusao adiada pendente; `faixa` = 0 nenhuma / 1 avulsa / 2 aviso) |
+| Versao | 1.7.9 |
+
+**A confirmar em placa**: (a) queda de ~40 s no jumper do GPIO25 - o texto `FALTOU LUZ!` deve sair **sem**
+`DEL_RET` antes dele (o log mostra `DEL_RET` so' depois de `FALTA concluida`); (b) forcar link ruim
+(afastar a placa) ate' um `transporte=AMBIGUO`: a faixa nao pode aparecer duas vezes; (c) `/s` deve
+continuar respondendo, com um retry de envio pendente, em poucos segundos.
+
+
+## 18. Correcao F35 - a faixa de estado viaja com o aviso e continua sendo a ultima (10/12/2026)
+
+A correcao F34 editava a faixa no mesmo lugar para sempre: uma unica mensagem de LEDs, nunca movida. Na
+bancada isso tem um defeito obvio - **depois de algumas quedas a faixa fica perdida acima de varios
+avisos** e deixa de ser vista. O modelo abaixo preserva o ganho do F34 (nada de faixa duplicada) e devolve
+a regra de ordem do F16.
+
+Regras pedidas:
+
+1. **apenas a ultima faixa e' alterada** numa transicao. As faixas anteriores ficam congeladas como
+   historico dentro do aviso respectivo.
+2. **a reducao dos avisos (36 h) leva a faixa junto**: o texto simplificado substitui o texto antigo, que
+   era o que continha a faixa.
+3. **uma faixa permanece no chat como ultima mensagem**, exceto quando depois dela houver a resposta a um
+   comando (`/s`, `/h`).
+
+| Item | Como ficou |
+|---|---|
+| Onde a faixa mora | `TelegramNotifier::withVisualBand()` publica o texto do aviso FALTA/RETORNO com a faixa dos LEDs no **FIM, na MESMA mensagem** (`composeVisualText()`, `include/visual_line.h`). O aviso e a faixa sao uma mensagem so', portanto o aviso continua sendo a ultima coisa do chat sem custar requisicao extra |
+| Qual faixa e' editavel | a **mensagem-ancora** (`lastVisualMessageId`) carrega a faixa mais nova. `visualCarrierKind` (novo, persistido) diz o que ela e': `STANDALONE` (mensagem so' com a faixa) ou `ALERT` (texto do aviso). `visualCarrierBase` (novo, 384 B, persistido) guarda o texto do aviso SEM a faixa, para uma transicao reeditar a mesma mensagem com a faixa nova. `visualCarrierUsable()` (puro) so' aceita a ancora quando o texto-base e' conhecido - nunca reescreve uma mensagem cujo texto se perdeu |
+| Regra 1 na pratica | `serviceVisualNotice()` edita SO' `lastVisualMessageId`; nada toca nas faixas antigas. E publica o estado **mais NOVO** da fila (`VisualQueue::back()`, novo) e limpa o resto: a faixa e' um espelho, reescreve-la 3 vezes numa rajada so' gastaria requisicoes |
+| Regra 2 na pratica | a reducao dos 36 h (`stickerAttemptEdit`) troca o texto do aviso pelo texto simplificado - que nao tem faixa. Se aquela mensagem era a ancora, `clearVisualCarrier()` a libera e o estado atual e' enfileirado de novo (`visualStateKnown = false` forca a republicacao): a faixa volta como mensagem propria, no fim do chat |
+| Regra 3 na pratica | queda/retorno: a faixa vai no fim do proprio aviso. Transicao sem aviso: a ancora e' editada (continua a ultima). Sem ancora (primeira faixa da sessao, ambiente trocado ou ancora reduzida): `serviceVisualNotice()` publica a faixa como mensagem propria, depois do aviso de boot. Resposta de `/s` ou `/h` fica depois da faixa - a unica excecao permitida |
+| Faixa avulsa anterior | quando um aviso passa a ser a ancora, a faixa avulsa anterior (mensagem so' com os LEDs) fica redundante e entra em `visualDeletePendingId` (`adoptVisualCarrier()`), que o `serviceVisualNotice()` ja' drenava. Faixa dentro de aviso ANTIGO nao e' apagada: e' historico |
+| Fila | `adoptVisualCarrier()` limpa a fila visual quando o estado mais novo dela e' exatamente o que a faixa acabou de mostrar - nada do que esperava precisa ser publicado |
+
+| Item | Valor |
+|---|---|
+| Harness | `testVisualBand()` novo: `visualLine()` (as duas faixas medidas), `composeVisualText()` (aviso + faixa numa mensagem; faixa sozinha), `visualCarrierUsable()` (avulsa, aviso com e sem texto-base, imagem anterior ao F35) e `VisualQueue::back()` - **975 verificacoes, 0 falhas** |
+| Build | `SUCCESS`, 0 warnings, Flash 1.071.021 B (68,1%), RAM 51.616 B (15,8%) |
+| Persistencia | `PersistedState` 1248 -> **1636 B** (`visualCarrierKind` + `visualCarrierBase[384]` no FIM do layout; 1244 e 1248 sao prefixos legados) |
+| Artefato | `dist/MoniDG.bin` 1.077.600 B (MD5 `4F6D989B...`) |
+| Versao | 1.7.9 |
+
+**Roteiro de bancada (o que observar)**
+
+1. Queda de ~5 s (so' carencia): **nenhuma** mensagem e **nenhuma** faixa nova no chat.
+2. Queda de ~40 s: o chat recebe `FALTOU LUZ!` + a faixa `⚪ ⚪ ⚪ ⚪` **na mesma mensagem** (uma bolha, nao
+   duas); o log mostra `TEXT_FALL`/`TEXT_RET` e logo depois `TG: LEDs atualizados ... id=N`.
+3. Soltar o jumper: `A LUZ VOLTOU!` + `⏳ Duração: ...` + a faixa nova, tudo numa mensagem; a faixa da queda
+   anterior continua visivel no aviso anterior (historico congelado).
+4. Comutar o ATS com a rede caida: **a faixa do ultimo aviso e' reescrita** (`LEDs atualizados`, mesmo
+   `id`) e o chat continua com uma unica faixa no fim.
+5. Duas quedas seguidas: cada aviso tem a sua faixa; a ultima faixa e' a da ultima mensagem.
+6. `/s` e `/h`: a resposta entra depois da faixa (excecao permitida); uma transicao seguinte reescreve a
+   faixa e a resposta continua ali.
+7. `TG estado`: `faixa=2` com a ancora num aviso, `faixa=1` com faixa avulsa, `faixa=0` sem ancora.
+
+**Decisao de produto a validar na bancada**: com a faixa dentro do aviso, o chat acumula uma faixa por
+aviso (o que da historico) - se a bancada mostrar que isso polui, o caminho e' publicar a faixa sempre como
+mensagem propria logo depois do aviso, mantendo a mesma ancora e as mesmas tres regras.
+
+**Resposta da bancada (10/12/2026)**: a faixa por aviso foi ACEITA (o chat nao foi considerado poluido); o
+que faltava era outra coisa - ver a secao 19 (achado F36): a faixa do ULTIMO retorno nao era atualizada e o
+aviso de boot ainda trazia a descricao textual `Estado:`.
+
+---
+
+## 19. Correcao F36 - espelho do chat depois do aviso e aviso de boot com a faixa (10/12/2026)
+
+Ensaio de bancada com o binario `build=Dec  9 2026 23:01:02` (`fw=1.7.8` - a constante `FIRMWARE_VERSION`
+nao tinha sido incrementada junto com o F35). Dois defeitos, os dois no espelho de estado do chat:
+
+1. no **ultimo RETORNO** a faixa nao foi atualizada. `TEXT_RET` publicou `id=1187` com a faixa de
+   `rede=1 alim=1 offgrid=1 gerador=0` (estado contraditorio do ATS) e a transicao seguinte
+   (`rede=1 alim=1 offgrid=0 gerador=0`) **nao gerou nenhum `LEDs atualizados`**: a faixa ficou com o estado
+   intermediario ate' o proximo aviso.
+2. o aviso de boot trazia a **descricao textual** `Estado: rede=.. alim=.. offgrid=.. gerador=..`, e a faixa
+   continuava sendo uma mensagem a parte, editada num ponto antigo do chat (a faixa avulsa da sessao
+   anterior) - uma segunda faixa, mostrando um estado que ja' nao era o atual.
+
+Log do ensaio (trecho do defeito 1):
+
+```text
+[296276] TG: SEND_RET inicio
+[298930] TG: TEXT_RET inicio
+[301391] TG: TEXT_RET resultado=OK message_id=1187
+[301684] Transicao confirmada: rede=1 alim_rede=1 offgrid=0 gerador=0
+[301888] TB: publishPending fim head=0 ok=1                  <- ...e nenhum "LEDs atualizados" depois
+[310979] TG estado: ... faixa=2 bootMsg=1179 visualMsg=1187  <- a faixa ficou no estado de 298930
+```
+
+
+| # | Achado | Como ficou |
+|---|---|---|
+| F36a | **O espelho do chat ficava no estado da ultima faixa AVULSA, nunca no da faixa do aviso.** `applyVisualEnqueue()` decide se uma transicao e' novidade comparando com `lastVisualState`, alimentado **so'** por `serviceVisualNotice()`. Desde o F35 a faixa tambem viaja dentro do texto do aviso (`withVisualBand()`), caminho que nao tocava esse espelho. No ensaio o espelho estava em `1,1,0,0` (ultima faixa avulsa), a faixa do aviso de RETORNO mostrava `1,1,1,0` e a transicao de volta para `1,1,0,0` foi descartada como **duplicata** com a fila vazia (`visualEnqueuePlan` -> Skip) | `TelegramNotifier::takePublishedBand()` (novo, RAM only): ao adotar a mensagem do aviso como ancora, o notifier guarda o estado que a faixa publicou e o `main.cpp` atualiza `lastVisualState`/`visualStateKnown` logo depois de `notifier.update()`. A transicao para aquele estado volta a ser publicada |
+| F36b | **A fila visual sobrevivia ao aviso e podia reescrever a faixa com um estado ANTERIOR.** `adoptVisualCarrier()` so' limpava a fila quando o estado mais novo dela era exatamente o do aviso; com o snapshot retro-datado da queda (F33) ainda na fila, a passagem seguinte de `serviceVisualNotice()` editava a faixa recem-publicada com o estado do INSTANTE da queda - a faixa "pulava para tras" | a faixa do aviso e' composta de `state_->power` (o estado ATUAL, sempre o mais novo que existe), portanto a fila e' **sempre** dispensada ao adotar a ancora |
+| F36c | **O aviso de boot nao era a ancora da faixa e trazia a descricao textual do estado** | `buildBootText()` (texto SEM a faixa - e' o texto-base da ancora) + `withBootBand()` (texto publicado: base + faixa no FIM, `composeVisualText()`) + `adoptBootVisualCarrier()`: o aviso de boot passa a ser `lastVisualMessageId` com `visualCarrierKind=ALERT` desde o inicio da sessao. A linha `Estado: rede=.. alim=.. offgrid=.. gerador=..` saiu do texto (nos dois modos): a faixa diz o mesmo, sem rotulo. `enqueueVisual(inputs.state())` no boot deixou de existir - publicaria uma SEGUNDA faixa |
+| F36d | **Faixa avulsa da sessao anterior ficava orfa** (editada num ponto antigo do chat) | `visualSupersededStandalone()` (novo, puro, `include/visual_line.h`): quando outra mensagem passa a carregar a faixa, a faixa avulsa anterior entra em `visualDeletePendingId` e e' apagada por `serviceVisualNotice()`. Faixa dentro de um aviso ANTIGO e' historico e nao e' tocada. Id **sem tipo** (imagem anterior ao F35) tambem nao e' apagado: pode ser mensagem de outro ambiente/chat |
+| F36e | **O `Estado:` dos avisos era texto e podia divergir da faixa** | nao existe mais: o estado publicado nos avisos (FALTA/RETORNO e boot) e' **so'** a faixa. O `/s` continua com `Estado: rede=.. alim=..` (ali e' relatorio sob demanda, nao espelho) |
+| Diagnostico | - | `TG estado: ... faixa=N espelho=1100` - campo novo: estado da ultima faixa publicada (`-` quando nenhuma foi publicada na sessao). E' ele que decide se a proxima transicao e' novidade |
+
+| Item | Valor |
+|---|---|
+| Harness | `testVisualBand()` +9 verificacoes (aviso longo composto sem truncar, `visualSupersededStandalone()` e o espelho que faz a transicao voltar a ser publicada) - **984 verificacoes, 0 falhas** |
+| Build | `SUCCESS`, 0 warnings, Flash 1.071.469 B (68,1%), RAM 51.616 B (15,8%) |
+| Persistencia | `PersistedState` **1636 B** - nenhum campo novo: o F36 usa `visualCarrierKind`/`visualCarrierBase` do F35 (o `visualCarrierBase` agora tambem guarda o texto do aviso de boot; o buffer e' o mesmo `VISUAL_CARRIER_BASE_MAX` = 384 B, e o banner de bancada mede ~290 B no pior caso) |
+| Artefato | `dist/MoniDG.bin` 1.078.048 B (MD5 `11E0B9CC...`) |
+| Versao | 1.7.9 (a constante estava em `1.7.8` no ensaio: o F35 nao a incrementou - o binario do ensaio era o do F35) |
+
+**Roteiro de bancada (o que observar)**
+
+1. Boot: o aviso termina na faixa dos LEDs (`🟢 🔵 ⚪ ⚪`), **sem** `Estado:`; o log mostra
+   `TG: notificacao de boot enviada ... id=N` e, no diagnostico, `faixa=2 espelho=<estado> visualMsg=<esse N>`.
+   `TG: LEDs enviados` **nao** aparece no boot (a faixa ja' foi com o aviso) e a faixa avulsa da sessao
+   anterior sai com `TG: LEDs antigos apagados`.
+2. Queda de ~40 s: `FALTOU LUZ!` + a faixa na **mesma** bolha; depois `TEXT_FALL` e
+   `LEDs atualizados id=<o do aviso>`.
+3. ATS comutando com a rede caida: a faixa do aviso e' reescrita (`LEDs atualizados`, mesmo `id`) **inclusive
+   quando o ATS volta a um estado que ja' foi o de uma faixa anterior** - era exatamente o defeito do ensaio.
+4. Retorno: `A LUZ VOLTOU!` + `⏳ Duração:` + faixa na mesma bolha; **a transicao seguinte tem de gerar
+   `LEDs atualizados`** (defeito 1) e o `espelho=` do diagnostico tem de acompanhar.
+5. `/s` e `/h`: continuam com `Estado: rede=..` (relatorio) e entram depois da faixa - excecao permitida.
+6. Reducao dos 36 h: o texto simplificado leva a faixa junto e o estado atual e' publicado de novo como faixa
+   avulsa (regra 2 do F35, inalterada).
+
 

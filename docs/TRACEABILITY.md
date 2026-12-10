@@ -561,7 +561,7 @@ stickers continuam na Etapa 11 completa.
 
 | Arquivo | Origem | Situacao |
 |---|---|---|
-| `src/main.cpp` | `Monitora_DG` | `serviceBootNotice()`, `buildBootMessage()`, `telegramRetryWaiting/Clear/Schedule()`, `resolvePendingDelete()` e o reset de `bootNoticeAbandoned` na transicao |
+| `src/main.cpp` | `Monitora_DG` | `serviceBootNotice()`, `buildBootText()` (era `buildBootMessage()`; desde o achado F36 o texto e' o texto-base da ancora e a faixa entra por `withBootBand()`), `adoptBootVisualCarrier()` (F36), `telegramRetryWaiting/Clear/Schedule()`, `resolvePendingDelete()` e o reset de `bootNoticeAbandoned` na transicao |
 | `include/config.h` | - | `FIRMWARE_STAGE` da etapa; as constantes de backoff ja vieram na Etapa 10 |
 
 Nenhum formato persistido muda: a retencao usa `lastBootMessageId` e `bootDeletePendingId`, campos que ja
@@ -894,6 +894,9 @@ Achados (detalhe e severidade em `docs/ETAPA13_CHECKLIST.md`, secao 7):
   confirmado 15 s depois, quando o chat ja mostrava o offgrid ligado, e ele substituia a linha correta.
   `visualBackDatedAccepted()` (`include/tg_maint.h`) so' aceita o snapshot quando **ha transicao mais nova
   esperando**; com a fila vazia ele e' descartado (e' historia, nao espelho de estado).
+  **Substituido no achado F33 (checklist, secao 16)**: com a espera do F16 a premissa "fila vazia => chat
+  ja' mostra o estado atual" deixou de valer e o descarte passou a esconder a FALTA; a regra agora e'
+  `visualEnqueuePlan()`.
 - **O poll do Telegram nao espacava as falhas** (achado **F6** dos ensaios de 09/12): com o Wi-Fi de pe e o
   DNS morto cada `getUpdates` custava ~14,0 s e o poll continuava tentando a cada 20 s - o loop ficou cego
   em ~56 % de uma janela de 273 s, com pior intervalo de **28.118 ms**. **Corrigido na 1.7.3**:

@@ -20,11 +20,12 @@ namespace StateMigration {
 
 // Historical sizes of PersistedState, oldest first. Each is a prefix of the current layout because
 // fields were only ever appended: 60/68/76 (development), 84 (1.3.1..1.5.0), 120 (fila visual),
-// 636 (1.6.1..1.6.2, sticker maintenance), 764 (1.6.3..1.7.3, sem a fila de avisos FALTA/RETORNO) and
-// 776 (1.7.4, sem a duracao da queda nos avisos).
+// 636 (1.6.1..1.6.2, sticker maintenance), 764 (1.6.3..1.7.3, sem a fila de avisos FALTA/RETORNO),
+// 776 (1.7.4, sem a duracao da queda nos avisos), 1244 (1.7.5..1.7.7, sem o id da exclusao adiada do
+// sticker de RETORNO - achado F34) e 1248 (1.7.8, sem a ancora da faixa de estado - achado F35).
 // A device flashed with any of them is upgraded in place; 156 (an abandoned intermediate that was
 // reverted before any release) is deliberately NOT recognised.
-constexpr size_t kLegacySizes[] = {60, 68, 76, 84, 120, 636, 764, 776};
+constexpr size_t kLegacySizes[] = {60, 68, 76, 84, 120, 636, 764, 776, 1244, 1248};
 
 // True when `fileSize` is one of the recognised historical sizes.
 inline bool isLegacySize(size_t fileSize) {
