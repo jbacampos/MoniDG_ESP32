@@ -692,15 +692,18 @@ String TelegramNotifier::withVisualBand(const String &base, const PowerState &s)
 }
 
 void TelegramNotifier::adoptVisualBand(int32_t messageId) {
-   if (messageId <= 0) {
-      return;
+   // A faixa que este aviso publicou e' a ULTIMA linha do chat, independentemente de a resposta da API ter
+   // trazido o message_id. Ele e' DIAGNOSTICO (nada e' editado nem apagado por causa dele), portanto uma
+   // resposta ok=true sem id nao pode deixar o espelho para tras: sem esta atualizacao uma faixa AVULSA
+   // igual a que acabou de sair no aviso seria publicada logo depois, repetindo a faixa anterior - o
+   // criterio que a faixa avulsa precisa observar (mesmo quando a anterior veio no boot ou num aviso).
+   if (messageId > 0) {
+      // Retrocesso de 11/12/2026: esta mensagem passa a ser a ULTIMA faixa do chat e nada mais. Ela nao e'
+      // reeditada por transicoes seguintes (uma edicao nao notifica o grupo) e nenhuma faixa anterior e'
+      // apagada - as faixas ficam no chat como historico. A unica excecao continua sendo a reducao dos 36 h,
+      // que substitui o TEXTO do aviso e leva junto a faixa que viajava nele.
+      state_->lastVisualMessageId = messageId;
    }
-
-   // Retrocesso de 11/12/2026: esta mensagem passa a ser a ULTIMA faixa do chat e nada mais. Ela nao e'
-   // reeditada por transicoes seguintes (uma edicao nao notifica o grupo) e nenhuma faixa anterior e'
-   // apagada - as faixas ficam no chat como historico. A unica excecao continua sendo a reducao dos 36 h,
-   // que substitui o TEXTO do aviso e leva junto a faixa que viajava nele.
-   state_->lastVisualMessageId = messageId;
 
    // A faixa do aviso mostra o estado ATUAL (foi composta de state_->power ao enviar), portanto tudo o que
    // estava esperando na fila e' mais VELHO do que o chat ja' mostra: publicar aquilo escreveria uma faixa

@@ -63,6 +63,8 @@ private:
    uint32_t seqStartMillis_ = 0;
 
    // Achado F36: estado da faixa que o ultimo aviso publicou (RAM only, consumido por takePublishedBand()).
+   // Atualizado SEMPRE que o aviso foi confirmado; o message_id e' que pode faltar numa resposta anomala
+   // (ok=true sem id), e ele e' apenas diagnostico.
    PowerState publishedBand_{};
    bool publishedBandValid_ = false;
 
@@ -110,8 +112,13 @@ private:
    // uma queda detectada no segundo 0 e avisada no segundo 15 mostra os estados do segundo 15.
    String withVisualBand(const String &base, const PowerState &s) const;
 
-   // A mensagem recem-publicada passa a ser a ULTIMA faixa do chat: guarda o id (diagnostico), descarta a
-   // fila visual (a faixa ja' mostra o estado atual) e avisa `main.cpp` do estado publicado.
+   // A mensagem recem-publicada passa a ser a ULTIMA faixa do chat: descarta a fila visual (a faixa ja'
+   // mostra o estado atual), avisa `main.cpp` do estado publicado e guarda o id (DIAGNOSTICO).
+   //
+   // O espelho e a fila sao atualizados SEMPRE que o envio foi confirmado, mesmo que a resposta da API nao
+   // tenha trazido o message_id. Sem isso uma faixa AVULSA igual a que acabou de sair no aviso seria
+   // publicada logo depois - a faixa avulsa nunca pode repetir a faixa anterior, inclusive quando a anterior
+   // veio no boot ou num aviso de FALTA/RETORNO.
    //
    // Retrocesso de 11/12/2026: nao existe mais mensagem-ancora. A faixa NAO e' editada por transicoes
    // seguintes (uma edicao nao notifica o grupo) e a faixa antiga NAO e' apagada - ela fica no chat como
