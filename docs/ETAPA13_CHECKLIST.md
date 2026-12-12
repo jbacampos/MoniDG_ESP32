@@ -807,6 +807,33 @@ Pedidos da revisao de produto, sem mudanca de arquitetura e sem tocar na logica 
 | Versao | **2.0.0** (bump em commit separado, `bcc77cd`); este build ja' compila com 2.0.0 |
 | Harness | compila sem avisos (`-c`, g++ do ESP32): `testStatusMessage` cobre a linha nova (com e sem duracao), `testStateMigration` cobre 1644 B + o prefixo de 1636, `testSessionLifecycle` cobre o rebaixamento de `powerSince` e `testOtaForceConfirmation` usa a janela de 30 s |
 
+## 23. `/s` sem resposta (12/12/2026) - retentativa da resposta e rastro do poll adiado
+
+Sintoma: depois do aviso de boot (**boot #75**, 08:23), um `/s` enviado em seguida nao foi respondido.
+
+O que o proprio aviso mostra:
+- `Motivo: Watchdog de hardware` = `ESP_RST_WDT` do boot **anterior** e `Rodou: 0h 00m` (o checkpoint
+  zera uptime/RSSI em todo boot): a sessao anterior durou **menos de 5 min** e terminou num reset por
+  watchdog. Vale investigar aquela sessao com o log dela (o `/s` e' outro assunto).
+- `Hora: sem NTP` mas o aviso saiu: o relogio do sistema veio do **RTC** (o `TimeSource` e' que ainda nao
+  sincronizou), portanto o TLS estava valido e o envio do aviso confirma a conectividade.
+
+Duas causas possiveis para o `/s` ficar sem resposta, com o que foi feito em cada uma:
+
+| Causa | Como reconhecer no Serial | O que mudou |
+|---|---|---|
+| O comando ainda NAO foi lido: `getUpdates` adiado por uma sequencia FALTA/RETORNO em voo (ate' `TELEGRAM_PHASE_STUCK_MS` = 2 min) ou por um backoff de envio, somado ao espacamento de 20 s entre polls | agora sai `TG POLL: adiado (fase=... notificando=... retry=...)` no maximo a cada 15 s | rastro novo (so' diagnostico) |
+| O comando foi lido e a RESPOSTA falhou (handshake TLS/`NO_DATA_TIMEOUT`); o comando ja' tinha sido consumido e a resposta **nao era retentada** (risco aceito ate' aqui) | `TG: resposta nao entregue agora; sera reenviada (transporte=...)` e depois `TG: resposta pendente entregue` | `/s` e `/help` passam a ter **um slot de reenvio** (RAM, `sendCommandReply()`/`servicePendingReply()`): fora da sequencia, com o mesmo backoff dos avisos e descarte apenas em erro fatal |
+
+| Item | Valor |
+|---|---|
+| Codigo | `sendCommandReply()` (usado por `/s` e `/help`) + `servicePendingReply()` no loop, antes da faixa; `TG POLL: adiado` como diagnostico |
+| RAM | `+640 B` estaticos (um slot de resposta) + um contador de log; layout persistido inalterado |
+
+Na proxima ocorrencia, capturar a serial (`tools\captura_serial.ps1 -Seconds 120`) e procurar
+`TG UPD ITEM ... class=STATUS`, `Comando /s recebido`, `TG POLL: adiado` e `TG: status /s resultado=...`.
+
+
 
 
 

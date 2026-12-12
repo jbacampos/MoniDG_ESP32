@@ -1006,4 +1006,11 @@ Delta desta rodada (detalhes em `docs/ETAPA13_CHECKLIST.md` secao 21 e riscos/de
 | `include/config.h` | `TELEGRAM_OTA_FORCE_CONFIRM_MS` 120000 -> 30000 | 30 s |
 | `test/host/test_logic.cpp` | layout 1644 + prefixo 1636, `powerSince` no rebaixamento, linha nova do /s, janela de 30 s | cobertura |
 
+### `/s` sem resposta (12/12/2026)
+
+| Arquivo | Delta | Motivo |
+|---|---|---|
+| `src/main.cpp` | `sendCommandReply()` (usado por `/s` e `/help`) guarda a resposta num slot de RAM quando o envio falha de forma transitoria; `servicePendingReply()` reenvia no loop, antes da faixa, com o mesmo gate de backoff; log `TG POLL: adiado (fase/notificando/retry)` a cada 15 s | o comando ja' tinha sido consumido e a resposta nao era retentada (risco aceito); o poll adiado nao deixava rastro |
+
+
 

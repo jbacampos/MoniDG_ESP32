@@ -112,6 +112,8 @@ const char *phaseName(uint8_t phase);
 // Gate de retentativa dos envios do Telegram (definido mais abaixo). O poll de comandos o consulta para
 // nao inserir um handshake TLS inteiro entre uma falha de envio e a nova tentativa (achado F34).
 bool telegramRetryWaiting();
+void telegramRetrySchedule(const char *label);
+void telegramRetryClear();
 
 // "Rodou ..." of the PREVIOUS run (uptime/heap/RSSI at its last NVS checkpoint, MoniRes pattern).
 // Defined below; shared by the boot notice (test mode) and the /s reply, so the two never disagree.
@@ -128,6 +130,20 @@ uint16_t tgRetryAttempts = 0;
 // Boot notice state (RAM only): sent once per boot; abandoned when the failure is permanent.
 bool bootTextSent = false;
 bool bootNoticeAbandoned = false;
+
+// Resposta de /s ou /help aguardando REENVIO (RAM only).
+//
+// O comando ja' foi consumido do getUpdates quando a resposta e' enviada; se o envio falhar por um
+// motivo transitorio (handshake TLS, NO_DATA_TIMEOUT), antes o operador simplesmente nao recebia nada
+// - foi o que aconteceu em 12/12/2026 com um /s enviado logo depois do aviso de boot. Agora o texto fica
+// aqui e e' reenviado pelo mesmo gate de retentativa usado pelos avisos (um slot; uma resposta nova
+// substitui a anterior). Um erro FATAL da API (token/chat/direito) descarta, como nos demais envios.
+char pendingCommandReply[640];
+bool pendingCommandReplyValid = false;
+
+// Diagnostico do poll adiado: sem esta linha, um /s enviado enquanto a sequencia FALTA/RETORNO (ou um
+// backoff de envio) segurava o getUpdates nao deixava rastro nenhum no Serial.
+uint32_t lastPollDeferredLog = 0;
 
 
 // Visual line dedup: the LAST line actually sent and whether one was ever sent. RAM only; used only
@@ -1091,7 +1107,36 @@ const char *phaseName(uint8_t phase) {
    }
 }
 
-// Polls getUpdates() and serves the authorised commands (/reboot, /ota, /s).
+// Envia a resposta de um comando (/s, /help) e, numa falha TRANSITORIA, guarda o texto para reenvio.
+//
+// O comando ja' saiu do getUpdates quando chegamos aqui: sem este slot, uma falha de envio (handshake
+// TLS, NO_DATA_TIMEOUT) fazia o operador nao receber NADA e nao ter como saber que o pedido foi lido.
+// `false` significa "nao entregue agora" (ficou pendente ou foi descartado por erro fatal).
+bool sendCommandReply(const char *text, int32_t &messageId) {
+   if (telegram.sendText(String(text), messageId, true)) {
+      pendingCommandReplyValid = false;
+      telegramRetryClear();
+      return true;
+   }
+
+   if (telegram.lastErrorFatal()) {
+      pendingCommandReplyValid = false;
+      Serial.printf("[%lu] TG: resposta nao entregue (error_code=%d sem recuperacao possivel)\n", static_cast<unsigned long>(millis()),
+                    telegram.lastErrorCode());
+      return false;
+   }
+
+   snprintf(pendingCommandReply, sizeof(pendingCommandReply), "%s", text);
+   pendingCommandReplyValid = true;
+
+   Serial.printf("[%lu] TG: resposta nao entregue agora; sera reenviada (transporte=%s)\n", static_cast<unsigned long>(millis()),
+                 tgTransportName(telegram.lastTransport()));
+
+   telegramRetrySchedule("resposta do comando");
+   return false;
+}
+
+
 //
 // The Telegram username/chat authorisation itself lives in Telegram::processUpdates(): any chat that
 // is not the configured one is ignored. Nothing here decides authorisation.
@@ -1131,6 +1176,13 @@ void handleTelegramCommands(uint32_t now) {
    // o aviso que o operador esta' esperando. O poll e' adiado ate' o envio sair ou desistir.
    if (!notifying && !telegramRetryWaiting()) {
       telegram.update(now);
+   } else if (static_cast<uint32_t>(now - lastPollDeferredLog) >= 15000UL) {
+      // Diagnostico (12/12/2026): sem esta linha um /s enviado durante uma sequencia em voo ou um
+      // backoff de envio nao deixava rastro nenhum no Serial. Uma linha a cada 15 s no maximo.
+      lastPollDeferredLog = now;
+
+      Serial.printf("[%lu] TG POLL: adiado (fase=%s notificando=%d retry=%d)\n", static_cast<unsigned long>(now), phaseName(persisted.tgPhase),
+                    notifying ? 1 : 0, tgRetryPending ? 1 : 0);
    }
 
    // Etapa 12: o canal de atualizacao agora e' real. A checagem NAO grava flash nem reinicia: um /ota
@@ -1369,9 +1421,9 @@ void handleTelegramCommands(uint32_t now) {
 
       int32_t messageId = 0;
 
-      const bool ok = telegram.sendText(String(message), messageId, true);
+      const bool ok = sendCommandReply(message, messageId);
 
-      Serial.printf("[%lu] TG: status /s enviado resultado=%s id=%ld\n", static_cast<unsigned long>(millis()), ok ? "OK" : "FALHA",
+      Serial.printf("[%lu] TG: status /s resultado=%s id=%ld\n", static_cast<unsigned long>(millis()), ok ? "OK" : "PENDENTE/FALHA",
                     static_cast<long>(messageId));
    }
 
@@ -1385,9 +1437,9 @@ void handleTelegramCommands(uint32_t now) {
 
       int32_t messageId = 0;
 
-      const bool ok = telegram.sendText(String(message), messageId, true);
+      const bool ok = sendCommandReply(message, messageId);
 
-      Serial.printf("[%lu] TG: ajuda /help enviada resultado=%s id=%ld\n", static_cast<unsigned long>(millis()), ok ? "OK" : "FALHA",
+      Serial.printf("[%lu] TG: ajuda /help resultado=%s id=%ld\n", static_cast<unsigned long>(millis()), ok ? "OK" : "PENDENTE/FALHA",
                     static_cast<long>(messageId));
    }
 }
@@ -1437,6 +1489,38 @@ void telegramRetrySchedule(const char *label) {
    Serial.printf("[%lu] TG: retry %s em=%lums tentativa=%u conexao=%lums%s\n", static_cast<unsigned long>(millis()), label, static_cast<unsigned long>(delayMs),
                  tgRetryAttempts, static_cast<unsigned long>(connectMs),
                  telegramSlowConnect(connectMs) ? " (falha lenta; DNS/rota)" : "");
+}
+
+// Reenvia a resposta de comando que ficou pendente (RAM, um slot). Roda quando o chat esta' livre:
+// nenhuma sequencia FALTA/RETORNO em voo e nenhum envio em backoff. O gate e' o MESMO dos avisos, entao
+// uma falha aqui entra na curva 3/6/12.../60 s e nunca vira rajada de requisicoes.
+void servicePendingReply() {
+   if (!pendingCommandReplyValid || telegramRetryWaiting()) {
+      return;
+   }
+
+   if (persisted.tgPhase != TG_PHASE_NONE) {
+      return; // a sequencia FALTA/RETORNO tem prioridade na ordem do chat
+   }
+
+   int32_t messageId = 0;
+
+   if (telegram.sendText(String(pendingCommandReply), messageId, true)) {
+      pendingCommandReplyValid = false;
+      telegramRetryClear();
+
+      Serial.printf("[%lu] TG: resposta pendente entregue id=%ld\n", static_cast<unsigned long>(millis()), static_cast<long>(messageId));
+      return;
+   }
+
+   if (telegram.lastErrorFatal()) {
+      pendingCommandReplyValid = false;
+
+      Serial.printf("[%lu] TG: resposta pendente abandonada (error_code=%d)\n", static_cast<unsigned long>(millis()), telegram.lastErrorCode());
+      return;
+   }
+
+   telegramRetrySchedule("resposta do comando");
 }
 
 // Resolves a persisted message id awaiting deletion. Returns true when the id no longer blocks the
@@ -2370,6 +2454,10 @@ void loop() {
 
    // Etapa 11a: exactly one boot notice per boot, sent as soon as Telegram is reachable.
    serviceBootNotice();
+
+   // Resposta de /s ou /help que nao saiu de primeira (o comando ja' foi consumido): reenvia quando o
+   // chat esta' livre, ANTES da faixa, para a resposta chegar na ordem em que foi pedida.
+   servicePendingReply();
 
    serviceVisualNotice();
 

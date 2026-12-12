@@ -22,7 +22,7 @@ historicas do checklist.
 | **`/ota force` nao verifica o binario contra a tag** (sem SHA-256/digest; o asset e' publicado manualmente) | A confirmacao em dois passos (F37e) impede o downgrade acidental, e o `Update` valida a imagem, mas nao que o `FIRMWARE_VERSION` do binario case com a `tag_name`. Aceito para um repositorio de um unico responsavel; conferir o banner/`/s` depois da atualizacao |
 | **Aquisicao cega durante o TLS** (~2,3 s por `getUpdates`, 13-15 s em DNS/rota mortos) | Ja' medido e aceito desde a Etapa 13. A correcao estrutural (isolar apenas `InputMonitor` em task FreeRTOS) foi analisada e nao adotada agora |
 | **ThingsBoard at-least-once**: ate' 15 registros podem ser republicados apos um reboot (`TB_HEAD_SAVE_EVERY = 16`) | Politica de confiabilidade deliberada |
-| **Respostas de `/s` e `/help` nao sao retentadas** | Perda de uma resposta, nunca de estado eletrico |
+| **Respostas de `/s` e `/help`** | Um unico slot de REENVIO (RAM): se o envio falhar de forma transitoria, o texto e' reenviado com o mesmo backoff dos avisos. Se o reenvio tambem falhar ate' um erro fatal, a resposta e' descartada com log (o comando nao volta) |
 | **Manutencao dos stickers de 36 h** nunca exercitada ao vivo | Exigiria 36 h de bancada; a politica e o fluxo de rede estao cobertos pelo harness e pelos ensaios de delecao/edicao |
 | **`/ota force` e a janela de 30 s** | Decisao de produto: um segundo comando explicito dentro de `TELEGRAM_OTA_FORCE_CONFIRM_MS`; um reboot desarma (RAM) |
 
