@@ -87,8 +87,10 @@ watchdog/panic                   0
 ## 6. Pendencias para encerrar a Etapa 13
 
 Executavel sem depender de mim: **`docs/ETAPA13_ROTEIRO_BANCADA.md`** (passo a passo, com comandos,
-resultado esperado e como reverter). Ferramentas de apoio: `tools/captura_serial.ps1` (captura a serial
-por N segundos, com `-Reset` opcional) e `tools/analisa_ensaio.ps1` (extrai as metricas de um log).
+resultado esperado e como reverter). Ferramentas de apoio: `tools/captura_serial.cmd` (captura a serial
+por N segundos, com `-Reset` opcional, detectando a porta) e `tools/analisa_ensaio.cmd` (extrai as
+metricas de um log). Os `.cmd` existem para contornar a ExecutionPolicy do PowerShell sem mudar a
+politica da maquina.
 
 1. Publicar a release corrente (**2.0.0**, ver secoes 21 e 22) com o asset `dist/MoniDG.bin` (nome exato) e
    conferir com `/ota` - **PENDENTE**: o binario de 2.0.0 precisa ser regerado depois da rodada final
@@ -830,7 +832,8 @@ Duas causas possiveis para o `/s` ficar sem resposta, com o que foi feito em cad
 | Codigo | `sendCommandReply()` (usado por `/s` e `/help`) + `servicePendingReply()` no loop, antes da faixa; `TG POLL: adiado` como diagnostico |
 | RAM | `+640 B` estaticos (um slot de resposta) + um contador de log; layout persistido inalterado |
 
-Na proxima ocorrencia, capturar a serial (`tools\captura_serial.ps1 -Seconds 120`) e procurar
+Na proxima ocorrencia, capturar a serial (`tools\captura_serial.cmd -Seconds 120`, que detecta a porta
+automaticamente) e procurar
 `TG UPD ITEM ... class=STATUS`, `Comando /s recebido`, `TG POLL: adiado` e `TG: status /s resultado=...`.
 
 

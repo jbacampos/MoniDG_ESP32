@@ -374,7 +374,7 @@ indisponivel.
 O harness host esta em `test/host/test_logic.cpp`; os fontes puros correspondentes estao em `include/`.
 
 ```powershell
-.\tools\test_host.ps1
+.\tools\test_host.cmd
 ```
 
 O script compila o harness em um `.exe` **em `%TEMP%`** (nada de binario no repositorio) e executa as

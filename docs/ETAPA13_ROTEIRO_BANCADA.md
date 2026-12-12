@@ -15,8 +15,8 @@ Ferramentas criadas para este roteiro:
 
 | Ferramenta | Para que serve |
 |---|---|
-| `tools\captura_serial.ps1` | captura a serial por N segundos (`-Reset` reinicia a placa antes) |
-| `tools\analisa_ensaio.ps1` | extrai as metricas de um log de ensaio |
+| `tools\captura_serial.cmd` | captura a serial por N segundos (`-Reset` reinicia a placa antes). **Use o `.cmd`**: ele contorna a ExecutionPolicy sem mudar a politica da maquina e detecta a porta automaticamente (a CH340 desta bancada ja' apareceu como COM3 e COM8) |
+| `tools\analisa_ensaio.cmd` | extrai as metricas de um log de ensaio |
 | `docs\ETAPA13_CHECKLIST.md` | tabela onde o resultado de cada fase e' marcado |
 
 ---
@@ -111,13 +111,13 @@ Get-CimInstance Win32_Process -Filter "Name='pwsh.exe'" |
 Se a captura morreu (queda de energia ou o PC desligou), refaca:
 
 ```powershell
-Start-Process pwsh -ArgumentList '-NoProfile','-File','.\tools\captura_serial.ps1','-Seconds','7200','-Out',"$env:TEMP\soak_e13.txt" -WindowStyle Hidden
+Start-Process '.\tools\captura_serial.cmd' -ArgumentList '-Seconds','7200','-Out',"$env:TEMP\soak_e13.txt" -WindowStyle Hidden
 ```
 
 Extrair as metricas:
 
 ```powershell
-.\tools\analisa_ensaio.ps1
+.\tools\analisa_ensaio.cmd
 ```
 
 **Esperado** (2 h de ensaio):
@@ -148,7 +148,7 @@ internet nao.
 1. Inicie a captura (15 min):
 
    ```powershell
-   .\tools\captura_serial.ps1 -Seconds 900 -Out "$env:TEMP\cap_sem_internet.txt"
+   .\tools\captura_serial.cmd -Seconds 900 -Out "$env:TEMP\cap_sem_internet.txt"
    ```
 
 2. **Desligue a internet do roteador** (cabo do WAN/modem ou opcao "desativar internet" no painel),
@@ -189,7 +189,7 @@ internet nao.
 
 ## Fase 4 - Wi-Fi fora do ar (15 min, opcional mas recomendado)
 
-1. Captura: `.\tools\captura_serial.ps1 -Seconds 600 -Out "$env:TEMP\cap_sem_wifi.txt"`.
+1. Captura: `.\tools\captura_serial.cmd -Seconds 600 -Out "$env:TEMP\cap_sem_wifi.txt"`.
 2. **Desligue o Wi-Fi 2.4 GHz** do roteador (a placa nao tem 5 GHz). Espere **3 min**. Religue.
 3. Espere **5 min**.
 
@@ -201,7 +201,7 @@ aviso e no fim do aviso de boot).
 
 ## Fase 5 - Queda de energia deliberada (5 min)
 
-1. Captura: `.\tools\captura_serial.ps1 -Seconds 240 -Out "$env:TEMP\cap_queda_energia.txt"`.
+1. Captura: `.\tools\captura_serial.cmd -Seconds 240 -Out "$env:TEMP\cap_queda_energia.txt"`.
 2. Com a placa operando normalmente, **desligue a energia** (tirar da tomada/USB). Espere **30 s**.
 3. **Religue** e deixe capturar ate o fim (o ultimo boot fica no log).
 
@@ -224,7 +224,7 @@ ficam no chat). A fila e o historico devem estar intactos (`gaps=0`).
 
 ## Fase 6 - Regressao de comandos e entradas (15 min)
 
-Com a captura aberta (`.\tools\captura_serial.ps1 -Seconds 900 -Out "$env:TEMP\cap_regressao.txt"`):
+Com a captura aberta (`.\tools\captura_serial.cmd -Seconds 900 -Out "$env:TEMP\cap_regressao.txt"`):
 
 | Acao | Esperado |
 |---|---|
@@ -247,7 +247,7 @@ Com a captura aberta (`.\tools\captura_serial.ps1 -Seconds 900 -Out "$env:TEMP\c
 
 1. Preencha `docs\ETAPA13_CHECKLIST.md`: troque **PENDENTE** por **PROVADO** (com a data e o numero
    observado) ou registre a divergencia.
-2. Cole a saida de `.\tools\analisa_ensaio.ps1` na secao 5 do checklist.
+2. Cole a saida de `.\tools\analisa_ensaio.cmd` na secao 5 do checklist.
 3. Se algo divergiu, **nao** "conserte" a documentacao: anote o que aconteceu.
 4. Commit:
 

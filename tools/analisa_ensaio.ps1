@@ -1,10 +1,13 @@
-#requires -Version 7
+#requires -Version 5.1
 <#
    Extrai as metricas de um ensaio prolongado (captura da serial) para fechar a Etapa 13.
 
    Uso:
-     .\tools\analisa_ensaio.ps1                                   # usa %TEMP%\soak_e13.txt
-     .\tools\analisa_ensaio.ps1 -Log "$env:TEMP\cap_outro.txt"
+     .\tools\analisa_ensaio.cmd                                   # usa %TEMP%\soak_e13.txt
+     .\tools\analisa_ensaio.cmd -Log "$env:TEMP\cap_outro.txt"
+
+   Use o wrapper .cmd: ele chama o PowerShell com -ExecutionPolicy Bypass apenas para ESTE processo e
+   funciona no Windows PowerShell 5.1 (o .ps1 direto esbarra na ExecutionPolicy).
 
    Sai com codigo 1 se o log nao existir. Nao abre a porta serial: so le o arquivo.
 #>
