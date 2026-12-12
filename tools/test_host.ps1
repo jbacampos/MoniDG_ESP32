@@ -112,7 +112,7 @@ if (-not $compiler) {
     throw @"
 Nenhum compilador C++ de HOST utilizavel foi encontrado nesta maquina.
 
-O harness precisa de uma libc do host. Um 'clang++' sem Windows SDK/MSVC (ou sem MinGW) falha em
+O harness precisa de uma libc do host: um 'clang++' sem Windows SDK/MSVC (ou sem MinGW) falha em
 'stdio.h', e o toolchain do ESP32/ESP8266 gerado pelo PlatformIO nao produz executaveis do Windows.
 
 Opcoes:

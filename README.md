@@ -167,13 +167,14 @@ STATE: head=0 gaps=0 | boot_reason=1 (Energizacao)
   acima identifica **um** binario: e assim que um log de bancada fica ligado a imagem exata que o
   produziu. O MD5 do build gravado no fim da Etapa 7 foi `64981dedb8560d7db5e51dc67db01562`.
 - `hist[i]` mostra o `kind` e o `ts` que sera publicado (`Epoch` -> `value*1000+subsecond`; qualquer
-  outro -> `sem-epoch`, nunca um epoch inventado), mais a checagem de ordem do arquivo inteiro
-  (`fora-de-ordem=N`). A listagem e limitada a 16 registros.
+  outro -> `sem-epoch`, nunca um epoch inventado), mais a checagem de ordem (`fora-de-ordem=N`). A
+  varredura e' limitada a 16 registros (`HISTORY_DIAG_MAX`) e o log avisa quando foi limitada; o resumo
+  (`total`/`head`/`gaps`) e' sempre completo. `HISTORY_DIAG_FULL_SCAN` reativa a varredura do arquivo
+  inteiro para uma investigacao pontual.
 - `tempo`/`hist` nao participam de decisao de estado: sao diagnostico, sem rede e sem escrita extra.
 
-- `FIRMWARE_VERSION`, `DEVICE_ID` e `FIRMWARE_STAGE` ficam em `include/config.h`; a decisao definitiva
-  de identidade e do `/ota` (nome do asset/repositorio) continua pendente
-  (`docs/MIGRATION_DECISIONS.md`, item 6).
+- `FIRMWARE_VERSION` e `DEVICE_ID` ficam em `include/config.h`. A identidade do `/ota` esta' decidida:
+  asset `MoniDG.bin` no repositorio `jbacampos/MoniDG_ESP32`.
 - O MAC sai na ordem do esptool/`WiFi.macAddress()`: o efuse guarda o valor little-endian, entao os
   bytes sao emitidos do menos significativo para o mais significativo.
 - `FLASH` e o tamanho DETECTADO pelo chip (a unidade de bancada tem 8 MiB, embora a tabela aprovada
@@ -235,8 +236,11 @@ aceite - a conversao dos registros **desta** sessao:
     hora e os quatro estados;
   - **`/reboot`** — persiste o offset, responde e reinicia;
   - **`/ota`** — instala a release publicada **se** ela for posterior à instalada;
-  - **`/ota force`** — instala a release publicada **mesmo igual ou anterior** (reinstalar/voltar de versão).
-    Qualquer outro argumento invalida o comando (nada é instalado por engano).
+  - **`/ota force`** — **arma** a reinstalação da release publicada (mesmo igual ou anterior, para
+    reinstalar uma gravação suspeita ou voltar de versão) e responde pedindo confirmação;
+  - **`/ota force ok`** — **confirma** o `/ota force` armado, dentro de 2 min
+    (`TELEGRAM_OTA_FORCE_CONFIRM_MS`). Sem a confirmação nada é instalado: um downgrade nunca acontece
+    com um único comando. Um reboot desarma. Qualquer outro argumento invalida o comando.
 - Uma sequencia de notificacao em andamento nao bloqueia o poll: se uma fase nao avanca por
   `TELEGRAM_PHASE_STUCK_MS`, os comandos sao liberados.
 - Custo: cada `getUpdates` fecha a conexao TLS (como na origem), ~2,3 s por poll.
@@ -257,31 +261,35 @@ aceite - a conversao dos registros **desta** sessao:
 ### Aviso de boot (Etapa 11a)
 
 Uma mensagem por boot, enviada assim que o Telegram responde (~2 s depois de ligar), **com conteúdo
-diferente por ambiente** (1.7.7):
+diferente por ambiente** (1.7.7) e **terminando na faixa dos LEDs** (achado F36):
 
 **Produção** (`TEST_MODE = false`) — o mínimo, três linhas:
 
 ```text
 MoniDG reiniciado
 Motivo: Energização
-Firmware: 1.7.7
+Firmware: 1.8.0
+🟢 🔵 ⚪ ⚪
 ```
 
 **Teste** (`TEST_MODE = true`) — o banner completo de bancada:
 
 ```text
 MoniDG reiniciado (dev DG-01, boot #43)
-Firmware: 1.7.7
+Firmware: 1.8.0
 Motivo: Energização
 Rodou: 1h 25m, heap 189k (min 114k), RSSI -79
 Rede: 192.168.68.61 (-64 dBm)
 Heap: 229k livre, min 222k
 Hora: sem NTP (sincroniza depois)
-Estado: rede=1 alim=1 offgrid=0 gerador=0
+🟢 🔵 ⚪ ⚪
 ```
 
 - O que saiu do aviso de produção **não se perdeu**: está no **`/s`**, sob demanda (motivo, execução
   anterior, rede, heap, hora e os quatro estados), em vez de em toda reinicialização.
+- A última linha é a faixa de estado (os quatro LEDs), composta no instante do envio: o aviso é a
+  primeira faixa da sessão. Cada transição seguinte publica **outra** mensagem com a faixa e notifica o
+  grupo (uma edição não notifica); as faixas antigas ficam no chat como histórico.
 - Exatamente **um** aviso fica no chat: o anterior é apagado depois que o novo é confirmado.
 - `Hora` mostra `sem NTP` porque o envio acontece antes da primeira sincronização.
 - Falha de envio entra em backoff (3 → 60 s); erro fatal (401/403/400/409) abandona o aviso neste boot.
@@ -294,11 +302,24 @@ Estado: rede=1 alim=1 offgrid=0 gerador=0
   **posterior** (semver puro) e o asset existir, responde, persiste o pedido e reinicia → no boot seguinte o
   download vai para a partição **inativa** e `Update.end()` troca o slot. Sem versão nova, **nada** é gravado
   e o aparelho **não** reinicia.
-- **`/ota force`** (1.7.7): dispensa a comparação de versão e instala a release publicada **mesmo igual ou
-  anterior** à instalada (reinstalar uma gravação suspeita ou voltar a uma versão). A tag continua tendo de
-  ser válida e trazer o asset — rascunho, pré-lançamento e tag malformada seguem recusados; nesse caso a
-  resposta é explícita (`Forçado, mas a versão publicada (...) não é uma versão válida`). A decisão é da
+- **`/ota force`** (1.7.7, em dois passos desde a 1.8.0): dispensa a comparação de versão e instala a
+  release publicada **mesmo igual ou anterior** à instalada (reinstalar uma gravação suspeita ou voltar
+  a uma versão). O primeiro comando apenas **arma** e responde pedindo confirmação; `/ota force ok`
+  (até 2 min) executa. A tag continua tendo de ser válida e trazer o asset — rascunho, pré-lançamento e
+  tag malformada seguem recusados; nesse caso a resposta é explícita (`Forçado, mas a versão publicada
+  (...) não é uma versão válida`). A decisão é da
   função pura `ota_version::shouldInstall(tag, instalada, force)`, coberta pelo harness.
+- **Download do asset em duas etapas** (1.8.0): o `/ota` guarda a URL da **API**
+  (`.../releases/assets/<id>`) e o boot seguinte faz o download com o redirecionamento tratado pelo
+  projeto — a requisição autenticada vai **somente** para `api.github.com` e o destino do redirect (CDN)
+  é aberto **sem** o `Authorization`. O `HTTPClient` do core não limpa os cabeçalhos ao seguir um
+  redirect; antes o PAT viajava para o CDN.
+- **Leitura determinística**: a consulta à release usa HTTP/1.0 (`Connection: close`, sem `chunked`) e
+  termina no `Content-Length`; o corpo é classificado por `OtaBody` (vazio / grande demais / incompleto /
+  JSON inválido / sem memória). Um corpo cortado deixa de ser aceito e a consulta não espera 15 s por um
+  keep-alive. No download, cada leitura é limitada ao que falta do `Content-Length`.
+- A URL do asset precisa caber em `OTA_ASSET_URL_MAX` (128 B) e o nome `MoniDG.bin` deve aparecer **uma
+  única vez** na release (`selectAssetUrl`); caso contrário nada é baixado e o `/ota` responde o motivo.
 - Asset esperado na release: **`MoniDG.bin`** (`OTA_ASSET_NAME`), com a tag no formato `X.Y.Z` ou `vX.Y.Z`.
 - Falha em qualquer ponto (rede, GitHub, download interrompido, imagem maior que a partição, `Update`
   recusando) **não** troca o slot: a imagem atual continua valendo e o pedido não é repetido
@@ -307,11 +328,12 @@ Estado: rede=1 alim=1 offgrid=0 gerador=0
   tentativa acontece em ~1,9 s e falha na hora (`http=-1`).
 - **Modo de bancada** (`BENCH_OTA_URL`, vazio em campo): dispensa release publicada e dispara sozinho uma
   vez por boot; é o único caminho que aceita `http://`. Serve para ensaiar a troca de imagem; em campo
-  fica vazio.
+  fica vazio e só tem efeito com `BENCH_FEATURES = true` (`include/config.h`, `false` no repositório) —
+  com o flag desligado o compilador elimina esse caminho da imagem.
 
 ### Como publicar uma atualização
 
-1. Suba `FIRMWARE_VERSION` em `include/config.h` (ex.: `"1.7.3"`) e rode `pio run`.
+1. Suba `FIRMWARE_VERSION` em `include/config.h` (ex.: `"1.8.1"`) e rode `pio run`.
 2. Copie o binário para `dist\MoniDG.bin` (a pasta `dist/` não vai para o git: `*.bin` está no `.gitignore`).
    O binário fica em `%PLATFORMIO_WORKSPACE%\build\esp32dev\firmware.bin` — no ambiente atual,
    `D:\PlatformIO\workspace\build\esp32dev\firmware.bin`.
@@ -349,40 +371,25 @@ indisponivel.
 
 ## Testes
 
-O harness host copiado esta em `test/host/test_logic.cpp`; os fontes puros correspondentes estao em
-`include/`. Compilar e executar:
-
-```text
-g++ -std=c++17 -Wall -Wextra -Iinclude test/host/test_logic.cpp -o test/host/test_logic.exe
-test/host/test_logic.exe
-```
-
-Nesta maquina o unico compilador host funcional e o MinGW `g++` 5.1.0 que o PlatformIO instala (o
-`clang++`/`g++` do sistema estao incompletos); ele precisa do proprio `bin` no `PATH` e aceita `c++1z`
-em vez de `c++17`:
+O harness host esta em `test/host/test_logic.cpp`; os fontes puros correspondentes estao em `include/`.
 
 ```powershell
-$env:PATH = "$env:USERPROFILE\.platformio\packages\toolchain-gccmingw32\bin;" + $env:PATH
-g++ -std=c++1z -Wall -Wextra -Iinclude test/host/test_logic.cpp -o test/host/test_logic.exe
-.\test\host\test_logic.exe
+.\tools\test_host.ps1
 ```
 
-Resultado atual: **1022 verificacoes, 0 falhas** (545 da linha de base + 11 do backoff do MQTT + 21 da fila
-visual + 16 do poll do Telegram + 15 dos retries da notificacao + 27 da fila de avisos FALTA/RETORNO + 22
-da duracao da queda + 20 do texto longo + 7 do espelho visual de LEDs (snapshot retro-datado e espera pela
-queda) + 13 do parser de comandos (`/ota force`, `/help`) + 8 do `/s` + 15 do `/help`, + 7 dos vereditos de
-transporte e da publicacao da faixa (`visualBandOutcome`) + 11 da composicao da faixa e da janela de
-coalescencia (`visualBandQuietElapsed`), alem das 26 de `testGetUpdatesParsing()` e das 8 migracoes de layout,
-que so compilam quando `ArduinoJson` esta no include path - agora ha `lib_deps` para isso). Comando:
+O script compila o harness em um `.exe` **em `%TEMP%`** (nada de binario no repositorio) e executa as
+verificacoes, devolvendo o codigo de saida do harness (0 = tudo passou). Ele procura um compilador de
+**host** de verdade (teste de compilacao real), na ordem: `-Cxx`, `g++`/`clang++` no `PATH` e o MinGW do
+PlatformIO; sem nenhum deles a mensagem explica o que instalar. O include do ArduinoJson e' localizado
+no `libdeps` do PlatformIO (`PLATFORMIO_WORKSPACE_DIR`, `.pio` do projeto ou `~/.platformio`); sem ele o
+harness ainda compila, mas as suites de `getUpdates`/OTA que dependem de ArduinoJson ficam de fora (o
+script avisa).
 
-```powershell
-$env:PATH = "$env:USERPROFILE\.platformio\packages\toolchain-gccmingw32\bin;" + $env:PATH
-g++ -std=c++1z -Wall -Wextra -Iinclude -I"D:\PlatformIO\workspace\libdeps\esp32dev\ArduinoJson\src" `
-    test/host/test_logic.cpp -o test/host/test_logic.exe
-.\test\host\test_logic.exe
-```
+Um `clang++` sem Windows SDK/MSVC (ou sem MinGW) **nao** compila o harness (`stdio.h` inexistente), e os
+toolchains de ESP32/ESP8266 instalados pelo PlatformIO nao geram executaveis do Windows. Por isso o
+script testa o candidato antes de usar.
 
-Ajuste o caminho do ArduinoJson conforme o `PLATFORMIO_WORKSPACE_DIR` da maquina (neste ambiente o build
-fica em `D:\PlatformIO\workspace`). A suite de dimensionamento de
-compilada apenas quando `ArduinoJson` esta disponivel no include path do host (`-I<arduinojson>/src`).
-Consulte `docs/TRACEABILITY.md` para hashes, escopo e pendencias.
+O total de verificacoes muda a cada suite nova: o harness imprime o numero no fim. O ultimo ensaio
+registrado antes desta rodada foi **1022 verificacoes, 0 falhas**
+(`docs/ETAPA13_CHECKLIST.md`, secao 20); esta rodada acrescenta `/ota force ok`, os textos invalidos e a
+janela de confirmacao do `/ota force`. Consulte `docs/TRACEABILITY.md` para hashes, escopo e pendencias.

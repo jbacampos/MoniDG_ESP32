@@ -971,3 +971,26 @@ Achados (detalhe e severidade em `docs/ETAPA13_CHECKLIST.md`, secao 7):
 
 
 `src/time_source.cpp`, `src/telegram.cpp`) divergem de proposito e tem os deltas listados por etapa.
+
+## Rodada final para producao (12/12/2026) - achado F37
+
+Delta desta rodada (detalhes em `docs/ETAPA13_CHECKLIST.md` secao 21 e riscos/decisoes em
+`docs/PENDENCIAS_PRODUCAO.md`). Nenhum layout persistido mudou.
+
+| Arquivo | Delta | Motivo |
+|---|---|---|
+| `src/ota.cpp` | download em duas etapas (`HTTPC_DISABLE_FOLLOW_REDIRECTS` + `getLocation()` + `OTA_MAX_REDIRECTS`), token so' na origem; consulta em HTTP/1.0 com `OtaBody::effectiveCap()/classify()`; leitura do download limitada ao restante do `Content-Length`; selecao do asset exige uma unica ocorrencia e valida `OTA_ASSET_URL_MAX` | F37a-F37d |
+| `include/config.h` | `OTA_MAX_REDIRECTS`, `TELEGRAM_OTA_FORCE_CONFIRM_MS`, `BENCH_FEATURES` (false); remocao de `FIRMWARE_STAGE` | F37e/F37j/F37k |
+| `include/tg_commands.h` | `TgCommand::OtaForceConfirm` (`/ota force ok`), comparacao de argumentos por token (`sameTokens`) e `otaForceConfirmValid()` (pura) | F37e |
+| `include/telegram.h`, `src/telegram.cpp` | flag de confirmacao do `/ota force`, politica `Connection: close` aplicada, comentario da ancora removido | F37e/F37g |
+| `src/main.cpp` | `/ota force` em dois passos + validacao de `OTA_ASSET_URL_MAX`, `printHistory()` limitado (`HISTORY_DIAG_MAX`/`HISTORY_DIAG_FULL_SCAN`) e sem a chamada no `onTimeSynced()`, uptime do `/s` pelo `esp_timer_get_time()`, log da troca de ambiente sem underflow, remocao de `FIRMWARE_STAGE` do banner | F37d/F37f/F37h/F37i |
+| `include/credentials.h`, `include/secrets.h.example` | remocao de `ACTIVE_TELEGRAM_CHAT_ID2`/`TELEGRAM_CHAT_ID2_*` | F37k |
+| `include/status_msg.h` | `/help` lista `/ota force ok` | F37e |
+| `test/host/test_logic.cpp` | `/ota force ok` e invalidos, `testOtaForceConfirmation()`, `/help` atualizado | F37e |
+| `tools/test_host.ps1` | **novo**: compila/executa o harness em `%TEMP%` com deteccao real de compilador de host | F37l |
+| `docs/PENDENCIAS_PRODUCAO.md` | **novo**: pre-voo de producao, riscos aceitos e pendencias de validacao | - |
+
+> O harness compilou sem avisos (`-c`, g++ 8.4 do ESP32, C++17), mas nao foi executado nesta maquina:
+> nao ha compilador de host (ver F37l). `pio run`: SUCCESS, 0 warnings, Flash 1.069.753 B (68,0%),
+> RAM 51.632 B (15,8%).
+

@@ -913,10 +913,11 @@ Telegram::EditResult Telegram::editMessageText(int32_t messageId, const String &
    // Diagnostic-only: the exact target of this edit (chat_id is not the token).
    Serial.printf("[%lu] TG: editMessageText envio message_id=%ld\n", static_cast<unsigned long>(millis()), static_cast<long>(messageId));
 
-   // Conexao nova (achado F34): o `editMessageText` e' a unica operacao IDEMPOTENTE da Bot API, e por
-   // isso a faixa de LEDs passa a atualizar a mensagem-ancora em vez de criar outra. O veredito de
-   // transporte precisa ser honesto: Ambiguous aqui continua sendo falha transitoria (retry da edicao e'
-   // seguro), nunca "mensagem perdida".
+   // Conexao nova (achado F34): um pedido que MUDA o chat usa uma conexao TLS recem-aberta, para o
+   // handshake concluido provar que o peer esta' vivo imediatamente antes do envio. O veredito de
+   // transporte precisa ser honesto: Ambiguous aqui continua sendo falha transitoria (o retry da edicao
+   // e' seguro), nunca "mensagem perdida". A edicao e' usada apenas pela reducao dos 36 h (o texto
+   // simplificado); a faixa de LEDs publica uma mensagem NOVA por transicao desde 11/12/2026.
    if (request("editMessageText", query, response, false) != TgTransport::Confirmed) {
       Serial.printf("[%lu] TG: editMessageText transporte_falhou id=%ld transporte=%s\n", static_cast<unsigned long>(millis()),
                     static_cast<long>(messageId), tgTransportName(lastTransport_));

@@ -90,8 +90,9 @@ Executavel sem depender de mim: **`docs/ETAPA13_ROTEIRO_BANCADA.md`** (passo a p
 resultado esperado e como reverter). Ferramentas de apoio: `tools/captura_serial.ps1` (captura a serial
 por N segundos, com `-Reset` opcional) e `tools/analisa_ensaio.ps1` (extrai as metricas de um log).
 
-1. Publicar a release **v1.7.4** com o asset `dist/MoniDG.bin` (nome exato, **1.066.112 B**) e conferir
-   com `/ota` - **PENDENTE**.
+1. Publicar a release corrente (**1.8.0**, ver secao 21) com o asset `dist/MoniDG.bin` (nome exato) e
+   conferir com `/ota` - **PENDENTE**: o binario de 1.8.0 precisa ser regerado depois da rodada final
+   (o de 1.7.4 citado nas secoes anteriores nao vale mais).
 2. Internet fora do ar (ThingsBoard + Telegram) - **EXECUTADO** em 09/12 08:24-08:39 (`cap_sem_internet.txt`)
    e reexecutado em 10:32-10:40 com a 1.7.3 (F6 provado); resta confirmar **F15** e **F11** na 1.7.4.
 3. Wi-Fi fora do ar - **EXECUTADO** em 09/12 09:17-10:08 (`cap_sem_wifi.txt`), com 4 quedas e fila offline.
@@ -756,6 +757,37 @@ provadas nos ensaios acima. Fica registrado como pendencia de bancada longa.
 > Nota de compatibilidade: quem sobe da 1.7.9 para a 1.8.0 mantem o estado (mesmo `sizeof`). O chat continua
 > com as faixas antigas, inclusive as que estavam dentro dos avisos, e a primeira faixa da sessao nova e' a do
 > aviso de boot.
+
+## 21. Rodada final para producao (12/12/2026) - achado F37
+
+Ultima revisao antes de colocar em producao. Cada achado dos tres relatorios foi conferido **ja' corrigido**
+no codigo atual (ver secoes 12 a 15); os itens que ainda estavam abertos foram tratados nesta rodada, com
+numeracao unica **F37**.
+
+| # | Achado | Como ficou |
+|---|---|---|
+| F37a | **O `Authorization` do `/ota` vazava para o CDN.** `Ota::run()` usava `HTTPC_FORCE_FOLLOW_REDIRECTS` e o `setURL()` do HTTPClient do core troca a URL **sem limpar `_headers`**: o PAT configurado para `api.github.com` era reenviado ao host do asset | download em DUAS ETAPAS: cada salto e' uma requisicao nova (`HTTPC_DISABLE_FOLLOW_REDIRECTS`), o token vai SO' na origem e `OTA_MAX_REDIRECTS` (2) limita os saltos; `Location` relativo e' recusado |
+| F37b | **A consulta de versao podia bloquear 15 s e aceitar corpo cortado.** `readBoundedBody()` ignorava `Content-Length`, nao tratava `chunked` e o `OtaBody` (puro, testado) nao era usado | consulta em HTTP/1.0 (`Connection: close`), leitura limitada por `OtaBody::effectiveCap()` e veredito unico por `OtaBody::classify()` (vazio/grande/incompleto/JSON invalido/sem memoria), com o resultado no log |
+| F37c | **O ultimo bloco do download pedia sempre 1024 B** e esperava o timeout do socket antes do `Update.end()` | leitura limitada ao que falta do `Content-Length` + `setReuse(false)` |
+| F37d | **URL do asset truncada em silencio** e o asset escolhido pelo primeiro `break` (nome duplicado passava) | exige UMA ocorrencia do nome (politica de `selectAssetUrl`) e valida `OTA_ASSET_URL_MAX` antes de persistir (em `checkVersion()` e no `/ota`) |
+| F37e | **`/ota force` sem confirmacao**: um unico comando podia reinstalar/downgrade | dois passos no molde do `/reset` do MoniRes_ESP32: `/ota force` **arma** (RAM, `TELEGRAM_OTA_FORCE_CONFIRM_MS` = 2 min) e `/ota force ok` **confirma**. `tg_commands.h`/`telegram`/`main`/`/help`; janela pura `otaForceConfirmValid()` coberta no harness |
+| F37f | **`/s` mostrava uptime de `millis()`** (voltava a zero em 49,7 dias, contra o heartbeat do ThingsBoard) | `esp_timer_get_time()`, o mesmo contador dos demais diagnosticos |
+| F37g | **`Connection: close` do Telegram era apenas logado**; o socket era reusado e custava um `NO_DATA_TIMEOUT` de 8 s | a conexao e' descartada ao fim da resposta |
+| F37h | **Underflow no log da troca de ambiente** (`count() - head` com a fila truncada imprimia ~4 bilhoes) | subtracao protegida |
+| F37i | **Instrumentacao pesada no caminho do loop**: `printHistory()` varria o `pending.bin` inteiro (um open/seek/read/close por registro, ate' ~24,5 mil) no boot **e** dentro de `onTimeSynced()` | varredura limitada a `HISTORY_DIAG_MAX`, com aviso de "varredura limitada"; `HISTORY_DIAG_FULL_SCAN` reativa o modo completo e a chamada dentro de `onTimeSynced()` foi removida |
+| F37j | **Instrumentacao de bancada na imagem de campo** | `BENCH_FEATURES` (false no repositorio) dobra fora `BENCH_EPOCH_SEED_*`, `BENCH_OTA_URL`, `isPlainHttp()` e o desvio de CA para `api.telegram.org` (flash **-1.648 B**) |
+| F37k | **Configuracao sem efeito**: `ACTIVE_TELEGRAM_CHAT_ID2` era derivado e documentado, mas nenhum codigo o consultava (segundo chat nunca funcionou) | removido, junto de `TELEGRAM_CHAT_ID2_*` (`credentials.h`, `secrets.h.example`, `secrets.h`). `FIRMWARE_STAGE` tambem saiu: o banner de uma 1.8.0 dizia "Etapa 12" |
+| F37l | **Harness impossivel de reconstruir na maquina atual**: o README mandava usar um MinGW do PlatformIO que nao esta mais instalado, e o `clang++` 18.1.8 existe mas nao tem SDK/libc de host | `tools/test_host.ps1` (novo): testa o compilador candidato com uma compilacao real, compila em `%TEMP%` (sem binario no repositorio) e explica o que instalar quando nao ha nenhum |
+
+| Item | Valor |
+|---|---|
+| Build | `SUCCESS`, **0 warnings**, Flash 1.069.753 B (68,0%), RAM 51.632 B (15,8%) |
+| Harness | compilado com `-c` pelo g++ do ESP32 (8.4, C++17): **sem avisos** (as suites novas e a alterada compilam). A EXECUCAO depende de um compilador de host, ausente nesta maquina (F37l) - pendente de rodar onde houver um |
+| Persistencia | nenhum campo novo: `sizeof(PersistedState)` inalterado (1636 B); `state.bin`/`pending.bin` sem mudanca de layout |
+| Versao | 1.8.0 (sem mudanca nesta rodada) |
+
+Decisoes e riscos aceitos para o campo estao em **`docs/PENDENCIAS_PRODUCAO.md`**.
+
 
 
 
