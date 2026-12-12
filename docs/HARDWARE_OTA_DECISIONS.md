@@ -69,7 +69,7 @@ legado, alem de estado e metadados.
 | `app0` | app / ota_0 | `0x10000` | `0x180000` (1,5 MiB) | slot OTA A |
 | `app1` | app / ota_1 | `0x190000` | `0x180000` (1,5 MiB) | slot OTA B |
 | `spiffs` | data / spiffs | `0x310000` | `0x0E0000` (896 KiB) | `state.bin`, fila e arquivos LittleFS |
-| **livre** | — | `0x3F0000` | `0x010000` (64 KiB) | reserva final (fora da tabela) |
+| `coredump` | data / 0x03 | `0x3F0000` | `0x010000` (64 KiB) | core dump de um panic (ocupou a antiga reserva final; nenhum offset anterior mudou) |
 
 **Nome e subtipo `spiffs` (nao `littlefs`)**: no core Arduino 2.0.17
 (`libraries/LittleFS/src/LittleFS.h`) `LittleFSFS::begin()` monta por padrao a particao de label
@@ -87,7 +87,8 @@ persistentes; nao habilitar criptografia de flash/secure boot como parte desta d
 - `otadata`: `0xE000 + 0x2000 = 0x10000`.
 - `app0`: `0x10000 + 0x180000 = 0x190000`.
 - `app1`: `0x190000 + 0x180000 = 0x310000`.
-- LittleFS: `0x310000 + 0x0E0000 = 0x3F0000`; reserva final `0x3F0000 + 0x010000 = 0x400000`.
+- LittleFS: `0x310000 + 0x0E0000 = 0x3F0000`; `coredump` `0x3F0000 + 0x010000 = 0x400000` (a antiga
+  reserva final passou a ser a particao de core dump, sem mover nenhum offset anterior).
 - Soma das particoes: 20 KiB + 8 KiB + 1536 KiB + 1536 KiB + 896 KiB + 64 KiB = 4060 KiB;
   os 36 KiB restantes ficam antes do primeiro offset (`0x0000`–`0x8FFF`).
 

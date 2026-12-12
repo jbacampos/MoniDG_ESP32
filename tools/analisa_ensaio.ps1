@@ -52,8 +52,9 @@ $primeiro = if ($carimbos) { ($carimbos | Measure-Object -Minimum).Minimum } els
 $ultimo = if ($carimbos) { ($carimbos | Measure-Object -Maximum).Maximum } else { 0 }
 $horas = if ($ultimo -gt $primeiro) { [math]::Round(($ultimo - $primeiro) / 3600000.0, 2) } else { 0 }
 
-# Reinicios: banner impresso no boot. A primeira ocorrencia costuma ser a da propria gravacao.
-$banners = ($linhas | Select-String -Pattern '^\s*MoniDG_ESP32 - ').Count
+# Reinicios: banner impresso no boot (` MoniDG_ESP32`, sem sufixo desde que o FIRMWARE_STAGE saiu).
+# A primeira ocorrencia costuma ser a da propria gravacao.
+$banners = ($linhas | Select-String -Pattern '^\s*MoniDG_ESP32\s*$').Count
 
 # Menor heap livre visto: "minfree=NNNNN" (bytes) e "min NNNNk" (kB do banner).
 $heapMinBytes = Menor 'minfree=(\d+)'

@@ -352,8 +352,11 @@ Heap: 229k livre, min 222k
 ## Particoes
 
 `partitions.csv` (4 MiB, aprovada em `docs/HARDWARE_OTA_DECISIONS.md`): NVS 20 KiB, otadata 8 KiB,
-`app0`/`app1` de 1,5 MiB, `spiffs` (LittleFS) de 896 KiB e 64 KiB finais reservados. O nome/subtipo
-`spiffs` e obrigatorio no core Arduino 2.0.17 - e o label que `LittleFS.begin()` monta por padrao.
+`app0`/`app1` de 1,5 MiB, `spiffs` (LittleFS) de 896 KiB e `coredump` de 64 KiB (a antiga reserva final;
+nenhum offset anterior mudou, entao o `state.bin`/`pending.bin` sobrevive a atualizacao da tabela). O
+nome/subtipo `spiffs` e obrigatorio no core Arduino 2.0.17 - e o label que `LittleFS.begin()` monta por
+padrao. Com a particao `coredump`, um panic grava o core dump em `0x3F0000` (leitura/limpeza no cabecalho
+do `partitions.csv`).
 
 ## Contrato funcional a preservar
 

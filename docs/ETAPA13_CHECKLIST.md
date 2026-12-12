@@ -854,6 +854,25 @@ Pedido de produto depois do ensaio de 12/12 (captura `cap_diag`). Duas linhas sa
 | Diagnóstico | `ssl_code` deixou de imprimir o descritor do socket (48/49) como se fosse erro de TLS: só valor **negativo** (erro mTLS de verdade) sai como número; sucesso sai `ssl_code=ok` |
 | Harness | `testStatusMessage` confere a AUSÊNCIA das duas linhas |
 
+## 25. Partição de core dump e ensaio de 2 h (12/12/2026)
+
+**Core dump.** Todo boot imprimia `E esp_core_dump_flash: No core dump partition found!`: sem a partição,
+um panic (`Guru Meditation`) não deixava evidência nenhuma no aparelho. A antiga "reserva final"
+(64 KiB @0x3F0000) virou a partição `coredump` (`data` / subtype `0x03`).
+
+| Item | Valor |
+|---|---|
+| Tabela | `nvs`, `otadata`, `app0`, `app1`, `spiffs` **inalterados**; entrou `coredump 0x3F0000 0x10000` |
+| LittleFS | mesmo offset/tamanho (0x310000, 896 KiB): `state.bin`/`pending.bin` sobrevivem à gravação da tabela. Confirmado no boot: `state.bin carregado`, `FS total=917504 used=24576` |
+| Boot após a gravação | `build=Dec 12 2026 08:47:26`, `MD5 25e42ef1507ed8b37fc1ab3cb663a1ad`, `SLOT app0` e **sem** a linha de erro do core dump |
+| Leitura/limpeza | `esptool.py read_flash 0x3F0000 0x10000 coredump.bin` / `erase_region 0x3F0000 0x10000` (comandos no cabeçalho do `partitions.csv`) |
+| Artefato | `dist/MoniDG.bin` **1.078.304 B**, MD5 `25E42EF1507ED8B37FC1AB3CB663A1AD` — **igual ao MD5 do banner da placa**, ou seja, e' exatamente a imagem gravada (candidata da release 2.0.0) |
+| Ferramenta | `tools/analisa_ensaio.ps1`: o contador de boots procurava `MoniDG_ESP32 - ` (sufixo do `FIRMWARE_STAGE`, removido); agora casa `^\s*MoniDG_ESP32\s*$` |
+
+**Ensaio de 2 h**: iniciado em 12/12 às 08:55 (`%TEMP%\soak_e13.txt`, `tools\captura_serial.cmd
+-Seconds 7200`). Resultado (`tools\analisa_ensaio.cmd`) a consolidar nesta seção quando terminar.
+
+
 
 
 
