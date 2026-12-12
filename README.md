@@ -268,7 +268,7 @@ diferente por ambiente** (1.7.7) e **terminando na faixa dos LEDs** (achado F36)
 ```text
 MoniDG reiniciado
 Motivo: Energização
-Firmware: 1.8.0
+Firmware: 2.0.0
 🟢 🔵 ⚪ ⚪
 ```
 
@@ -276,7 +276,7 @@ Firmware: 1.8.0
 
 ```text
 MoniDG reiniciado (dev DG-01, boot #43)
-Firmware: 1.8.0
+Firmware: 2.0.0
 Motivo: Energização
 Rodou: 1h 25m, heap 189k (min 114k), RSSI -79
 Rede: 192.168.68.61 (-64 dBm)

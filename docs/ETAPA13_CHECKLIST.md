@@ -90,9 +90,9 @@ Executavel sem depender de mim: **`docs/ETAPA13_ROTEIRO_BANCADA.md`** (passo a p
 resultado esperado e como reverter). Ferramentas de apoio: `tools/captura_serial.ps1` (captura a serial
 por N segundos, com `-Reset` opcional) e `tools/analisa_ensaio.ps1` (extrai as metricas de um log).
 
-1. Publicar a release corrente (**1.8.0**, ver secao 21) com o asset `dist/MoniDG.bin` (nome exato) e
-   conferir com `/ota` - **PENDENTE**: o binario de 1.8.0 precisa ser regerado depois da rodada final
-   (o de 1.7.4 citado nas secoes anteriores nao vale mais).
+1. Publicar a release corrente (**2.0.0**, ver secoes 21 e 22) com o asset `dist/MoniDG.bin` (nome exato) e
+   conferir com `/ota` - **PENDENTE**: o binario de 2.0.0 precisa ser regerado depois da rodada final
+   (os tamanhos citados nas secoes anteriores sao de versoes ja' publicadas e nao valem mais).
 2. Internet fora do ar (ThingsBoard + Telegram) - **EXECUTADO** em 09/12 08:24-08:39 (`cap_sem_internet.txt`)
    e reexecutado em 10:32-10:40 com a 1.7.3 (F6 provado); resta confirmar **F15** e **F11** na 1.7.4.
 3. Wi-Fi fora do ar - **EXECUTADO** em 09/12 09:17-10:08 (`cap_sem_wifi.txt`), com 4 quedas e fila offline.
@@ -784,7 +784,7 @@ numeracao unica **F37**.
 | Build | `SUCCESS`, **0 warnings**, Flash 1.069.753 B (68,0%), RAM 51.632 B (15,8%) |
 | Harness | compilado com `-c` pelo g++ do ESP32 (8.4, C++17): **sem avisos** (as suites novas e a alterada compilam). A EXECUCAO depende de um compilador de host, ausente nesta maquina (F37l) - pendente de rodar onde houver um |
 | Persistencia | nenhum campo novo: `sizeof(PersistedState)` inalterado (1636 B); `state.bin`/`pending.bin` sem mudanca de layout |
-| Versao | 1.8.0 (sem mudanca nesta rodada) |
+| Versao | 1.8.0 nesta rodada (o bump para **2.0.0** veio em commit separado, junto do esquema eletrico) |
 
 Decisoes e riscos aceitos para o campo estao em **`docs/PENDENCIAS_PRODUCAO.md`**.
 
@@ -804,6 +804,7 @@ Pedidos da revisao de produto, sem mudanca de arquitetura e sem tocar na logica 
 |---|---|
 | Persistencia | `sizeof(PersistedState)` 1636 -> **1644 B** (`powerSince` apendado no fim); `1636` entrou em `kLegacySizes`, entao um `state.bin` de 1.8.0 e' migrado no primeiro save (prefixo exato) |
 | Build | `SUCCESS`, 0 warnings, Flash 1.071.529 B (68,1%), RAM 51.648 B (15,8%) |
+| Versao | **2.0.0** (bump em commit separado, `bcc77cd`); este build ja' compila com 2.0.0 |
 | Harness | compila sem avisos (`-c`, g++ do ESP32): `testStatusMessage` cobre a linha nova (com e sem duracao), `testStateMigration` cobre 1644 B + o prefixo de 1636, `testSessionLifecycle` cobre o rebaixamento de `powerSince` e `testOtaForceConfirmation` usa a janela de 30 s |
 
 

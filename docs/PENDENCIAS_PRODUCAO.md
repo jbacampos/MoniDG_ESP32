@@ -10,7 +10,7 @@ historicas do checklist.
 |---|---|
 | `TEST_MODE` (`include/config.h`) | **`true` no repositorio**. Mudar para `false` ANTES do build de producao. Na primeira inicializacao em producao o `env.tag` nao casa e o firmware descarta (com log `ENV: ambiente mudou ...`) a fila do ThingsBoard e os ids/offset do Telegram do ambiente de teste - e' o fence funcionando, nao um defeito |
 | `GITHUB_OTA_TOKEN` (`include/secrets.h`) | Token real configurado. Ele autentica SOMENTE `api.github.com` (limite de 60 req/h sem ele); o CDN do asset recebe a requisicao **sem** o cabecalho (F37a). O arquivo nao e' versionado |
-| Release 1.8.0 | **Pendente**: `pio run`, copiar `%PLATFORMIO_WORKSPACE%\build\esp32dev\firmware.bin` para `dist\MoniDG.bin`, gravar **uma vez por USB** e conferir o banner (versao/SLOT/MD5) antes de publicar a release com o asset `MoniDG.bin` |
+| Release 2.0.0 | **Pendente**: `pio run`, copiar `%PLATFORMIO_WORKSPACE%\build\esp32dev\firmware.bin` para `dist\MoniDG.bin`, gravar **uma vez por USB** e conferir o banner (versao/SLOT/MD5) antes de publicar a release com o asset `MoniDG.bin` |
 | `BENCH_FEATURES` | `false` no repositorio (correto para campo): nao ha caminho `http://` no OTA nem semeacao de relogio |
 | `BENCH_EPOCH_SEED_S` / `BENCH_OTA_URL` | `0` / `""`; sem efeito com `BENCH_FEATURES = false` |
 | `<SECRETS>` locais | `include/secrets.h` nao vai para o git; `include/secrets.h.example` tem apenas placeholders |
