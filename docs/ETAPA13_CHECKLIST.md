@@ -361,7 +361,7 @@ o `/s`; (d) `/help | /h` nos mesmos moldes do `MoniRes_ESP32`.
 | `/ota force` | `Ota::checkVersion(remote, url, force)` passa o flag para `ota_version::shouldInstall(tag, instalada, force)` (já existente e testado): tag válida é aceita mesmo igual/anterior; rascunho, pré-lançamento e tag malformada seguem recusados. **Nada muda no layout persistido** - o flag só decide a checagem; depois do pedido gravado o download é o mesmo |
 | Respostas do `/ota force` | aceito: `Reinstalando a versão publicada: X (instalada: Y). Reiniciando para atualizar.`; tag inválida: `Forçado, mas a versão publicada (X) não é uma versão válida. Nada foi instalado.`; sem rede: a mensagem de sempre |
 | Aviso de boot | `buildBootMessage()` (main.cpp) escolhe pelo `TEST_MODE`: **produção** = `MoniDG reiniciado` / `Motivo: ...` / `Firmware: ...`; **teste** = o banner completo de bancada (dev + boot #, motivo, "Rodou", rede, heap, hora, 4 estados). A nota de falha de OTA aparece nos dois (evento operacional) |
-| `/s` ampliado | `StatusInfo` (novo, em `include/status_msg.h`) + `buildStatusMessage()`: `MoniDG DG-01 \| boot #43`, `Firmware`, `Motivo`, `Rodou antes`, `Uptime`, `Rede` (ou `sem conexao`), `Heap`, `Hora` (ou `sem NTP (sincroniza depois)`), `Energia` (4 glifos) e `Estado: rede=.. alim=.. offgrid=.. gerador=..`. Tudo vem da MESMA fonte do monitoramento e do registro de boot em NVS; nada é persistido |
+| `/s` ampliado | `StatusInfo` (novo, em `include/status_msg.h`) + `buildStatusMessage()`: `MoniDG DG-01 \| boot #43`, `Firmware`, `Motivo`, `Rodou antes`, `Uptime`, `Rede` (ou `sem conexao`), `Heap`, `Hora` (ou `sem NTP (sincroniza depois)`), `Energia` (4 glifos) e, desde a secao 22, `Estado inalterado por <duracao>` (ou `duração desconhecida`). Tudo vem da MESMA fonte do monitoramento e do registro de boot em NVS; o `/s` em si nao persiste nada |
 | `Rodou antes` | `formatPreviousRun()` (main.cpp) é a fonte única da linha, usada pelo aviso (modo teste) e pelo `/s`, então os dois nunca divergem |
 | `/help` | `buildHelpMessage()` em `include/status_msg.h` (puro), no molde do MoniRes: `<b>Comandos disponíveis</b>`, blocos `<u>Operacionais:</u>` / `<u>Administrativos:</u>` e ` - ` antes da descrição. Enviado em silêncio, como o `/s` |
 | Harness | `testTgCommandParsing()` 10 -> 23 verificações, `testStatusMessage()` 22 -> 30 e `testHelpMessage()` (novo, 15) - **829 verificações, 0 falhas**. O teste do `/help` confere que a lista publicada e o parser aceitam **exatamente** os mesmos comandos |
@@ -770,7 +770,7 @@ numeracao unica **F37**.
 | F37b | **A consulta de versao podia bloquear 15 s e aceitar corpo cortado.** `readBoundedBody()` ignorava `Content-Length`, nao tratava `chunked` e o `OtaBody` (puro, testado) nao era usado | consulta em HTTP/1.0 (`Connection: close`), leitura limitada por `OtaBody::effectiveCap()` e veredito unico por `OtaBody::classify()` (vazio/grande/incompleto/JSON invalido/sem memoria), com o resultado no log |
 | F37c | **O ultimo bloco do download pedia sempre 1024 B** e esperava o timeout do socket antes do `Update.end()` | leitura limitada ao que falta do `Content-Length` + `setReuse(false)` |
 | F37d | **URL do asset truncada em silencio** e o asset escolhido pelo primeiro `break` (nome duplicado passava) | exige UMA ocorrencia do nome (politica de `selectAssetUrl`) e valida `OTA_ASSET_URL_MAX` antes de persistir (em `checkVersion()` e no `/ota`) |
-| F37e | **`/ota force` sem confirmacao**: um unico comando podia reinstalar/downgrade | dois passos no molde do `/reset` do MoniRes_ESP32: `/ota force` **arma** (RAM, `TELEGRAM_OTA_FORCE_CONFIRM_MS` = 2 min) e `/ota force ok` **confirma**. `tg_commands.h`/`telegram`/`main`/`/help`; janela pura `otaForceConfirmValid()` coberta no harness |
+| F37e | **`/ota force` sem confirmacao**: um unico comando podia reinstalar/downgrade | dois passos: `/ota force` **consulta a release, arma** (RAM, `TELEGRAM_OTA_FORCE_CONFIRM_MS` = 30 s) e mostra as duas versoes; `/ota force ok` **confirma**. `tg_commands.h`/`telegram`/`main`/`/help`; janela pura `otaForceConfirmValid()` coberta no harness |
 | F37f | **`/s` mostrava uptime de `millis()`** (voltava a zero em 49,7 dias, contra o heartbeat do ThingsBoard). Trocar so' a fonte nao bastava: o `formatUptime()` copiado recebe **ms** em uint32 - exatamente 49,7 dias | `StatusInfo::uptimeSeconds` (contador monotonico de 64 bits, em segundos) + `formatUptimeSeconds()` (formato identico ao copiado, sem o limite); `formatUptime(ms)` fica intocado para o contrato e os testes antigos |
 | F37g | **`Connection: close` do Telegram era apenas logado**; o socket era reusado e custava um `NO_DATA_TIMEOUT` de 8 s | a conexao e' descartada ao fim da resposta |
 | F37h | **Underflow no log da troca de ambiente** (`count() - head` com a fila truncada imprimia ~4 bilhoes) | subtracao protegida |
@@ -787,6 +787,25 @@ numeracao unica **F37**.
 | Versao | 1.8.0 (sem mudanca nesta rodada) |
 
 Decisoes e riscos aceitos para o campo estao em **`docs/PENDENCIAS_PRODUCAO.md`**.
+
+## 22. Ajustes de produto no /s e no /ota force (12/12/2026)
+
+Pedidos da revisao de produto, sem mudanca de arquitetura e sem tocar na logica de transicoes/carencia.
+
+| Item | Como ficou |
+|---|---|
+| `/s` sem a linha `Estado: rede=.. alim=.. offgrid=.. gerador=..` | a linha repetia os quatro glifos da linha `Energia`. Saiu |
+| `/s` com a duracao do estado atual | `Estado inalterado por 1d 2h 5m 7s`, a partir do novo campo persistido `PersistedState::powerSince` (instante da ultima mudanca CONFIRMADA - o mesmo carimbo do registro de historico). A duracao so' e' publicada quando os carimbos sao comparaveis (Epoch com Epoch, ou SessionMillis do mesmo boot) - a MESMA regra do "Duração:" do RETORNO; caso contrario a linha diz `duração desconhecida` |
+| `powerSince` e o reboot | um Epoch NAO e' rebaixado (a contagem continua entre reinicios); um SessionMillis de sessao anterior vira `LostSession` (`session_lifecycle.h`). No boot o campo so' muda quando o estado REALMENTE mudou (ou quando nao havia historico confiavel/reset de ambiente) |
+| `/ota force` com as duas versoes | o primeiro comando CONSULTA a release (sem instalar) e responde `Versão instalada: X` / `Versão publicada no GitHub: Y` / `Tem certeza? ... em até 30s: /ota force ok`. Consulta falhando ou tag invalida/rascunho/pre-lancamento NAO armam o pedido, cada caso com mensagem propria |
+| Janela de confirmacao | `TELEGRAM_OTA_FORCE_CONFIRM_MS` 2 min -> **30 s**, no texto do comando, na mensagem de expiracao e no `/help` |
+
+| Item | Valor |
+|---|---|
+| Persistencia | `sizeof(PersistedState)` 1636 -> **1644 B** (`powerSince` apendado no fim); `1636` entrou em `kLegacySizes`, entao um `state.bin` de 1.8.0 e' migrado no primeiro save (prefixo exato) |
+| Build | `SUCCESS`, 0 warnings, Flash 1.071.529 B (68,1%), RAM 51.648 B (15,8%) |
+| Harness | compila sem avisos (`-c`, g++ do ESP32): `testStatusMessage` cobre a linha nova (com e sem duracao), `testStateMigration` cobre 1644 B + o prefixo de 1636, `testSessionLifecycle` cobre o rebaixamento de `powerSince` e `testOtaForceConfirmation` usa a janela de 30 s |
+
 
 
 

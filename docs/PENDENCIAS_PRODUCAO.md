@@ -24,7 +24,7 @@ historicas do checklist.
 | **ThingsBoard at-least-once**: ate' 15 registros podem ser republicados apos um reboot (`TB_HEAD_SAVE_EVERY = 16`) | Politica de confiabilidade deliberada |
 | **Respostas de `/s` e `/help` nao sao retentadas** | Perda de uma resposta, nunca de estado eletrico |
 | **Manutencao dos stickers de 36 h** nunca exercitada ao vivo | Exigiria 36 h de bancada; a politica e o fluxo de rede estao cobertos pelo harness e pelos ensaios de delecao/edicao |
-| **`/ota force` e a janela de 2 min** | Decisao de produto: um segundo comando explicito dentro de `TELEGRAM_OTA_FORCE_CONFIRM_MS`; um reboot desarma (RAM) |
+| **`/ota force` e a janela de 30 s** | Decisao de produto: um segundo comando explicito dentro de `TELEGRAM_OTA_FORCE_CONFIRM_MS`; um reboot desarma (RAM) |
 
 ## 3. Pendencias de validacao
 
@@ -35,8 +35,9 @@ historicas do checklist.
 - **`/ota` real (1.8.0)**: exercitar uma release de verdade - observar no Serial
   `OTA: http=302 hop=0 origem=api`, `OTA: http=200 hop=1 origem=cdn` (sem token no salto),
   `OTA VER: corpo=... declarado=... resultado=ok` e o tempo total da consulta (nao deve encostar nos 15 s).
-- **`/ota force` em dois passos**: `/ota force` deve responder pedindo confirmacao e **nao** reiniciar;
-  `/ota force ok` depois de 2 min deve responder que o pedido expirou.
+- **`/ota force` em dois passos**: `/ota force` deve responder com as duas versões (instalada e
+  publicada) pedindo confirmação e **não** reiniciar; `/ota force ok` depois de 30 s deve responder que o
+  pedido expirou.
 
 ## 4. Artefatos locais (nao versionados)
 

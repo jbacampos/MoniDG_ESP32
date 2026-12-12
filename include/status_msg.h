@@ -101,6 +101,10 @@ struct StatusInfo {
    uint32_t freeHeap = 0;          // ESP.getFreeHeap()
    uint32_t minFreeHeap = 0;       // ESP.getMinFreeHeap()
    const char *clockText = "";     // "09/12/2026 13:30" or "sem NTP (sincroniza depois)"
+   // Ha' quanto tempo o estado composto esta' inalterado ("1d 2h 5m 7s"), ja' formatado pelo chamador
+   // com a MESMA regra do "Duração:" do RETORNO (event_duration.h). Vazio = duracao desconhecida
+   // (carimbos nao comparaveis); a linha entao diz isso em vez de inventar um valor.
+   const char *stateSinceText = "";
 };
 
 // Builds the whole "/s" reply into `out`: identification (device, boot counter), the boot
@@ -132,6 +136,17 @@ inline void buildStatusMessage(const PowerState &s, const StatusInfo &info, char
       snprintf(network, sizeof(network), "sem conexao");
    }
 
+   // Ultima linha: ha' quanto tempo o estado composto esta' inalterado (substitui a antiga listagem
+   // "Estado: rede=.. alim=..", que repetia os quatro glifos da linha Energia). A duracao e' omitida
+   // quando nao e' comparavel - nunca um valor inventado.
+   char stateLine[64];
+
+   if (info.stateSinceText != nullptr && info.stateSinceText[0] != '\0') {
+      snprintf(stateLine, sizeof(stateLine), "Estado inalterado por %s", info.stateSinceText);
+   } else {
+      snprintf(stateLine, sizeof(stateLine), "Estado inalterado: duração desconhecida");
+   }
+
    snprintf(out, outSize,
             "MoniDG %s | boot #%lu\n"
             "Firmware: %s\n"
@@ -142,10 +157,9 @@ inline void buildStatusMessage(const PowerState &s, const StatusInfo &info, char
             "Heap: %uk livre, min %uk\n"
             "Hora: %s\n"
             "Energia: %s\n"
-            "Estado: rede=%d alim=%d offgrid=%d gerador=%d",
+            "%s",
             info.deviceId, info.bootCount, info.version, info.bootReason, info.previousRun, uptime, network,
-            static_cast<unsigned>(info.freeHeap / 1024U), static_cast<unsigned>(info.minFreeHeap / 1024U), info.clockText, energy,
-            s.redeDisponivel ? 1 : 0, s.alimentacaoRede ? 1 : 0, s.alimentacaoOffgrid ? 1 : 0, s.alimentacaoGerador ? 1 : 0);
+            static_cast<unsigned>(info.freeHeap / 1024U), static_cast<unsigned>(info.minFreeHeap / 1024U), info.clockText, energy, stateLine);
 }
 
 // Builds the "/help | /h" reply, in the same mould as the MoniRes_ESP32 one: bold title, one block
@@ -164,5 +178,5 @@ inline void buildHelpMessage(char *out, size_t outSize) {
             "/reboot - reinicia o dispositivo\n"
             "/ota - instala a versão publicada, se houver uma mais nova\n"
             "/ota force - reinstala a versão publicada (mesmo igual ou anterior)\n"
-            "/ota force ok - confirma o /ota force armado (prazo de 2 min)");
+            "/ota force ok - confirma o /ota force armado (prazo de 30 s)");
 }

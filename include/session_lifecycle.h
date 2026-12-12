@@ -68,5 +68,12 @@ inline bool demotePersistedSessionTimestamps(PersistedState &state) {
       changed = true;
    }
 
+   // Instante da ultima mudanca do estado composto (linha "Estado inalterado por ..." do /s): mesma regra
+   // dos outros carimbos. `value == 0` = desconhecido (nunca preenchido), e um campo assim nao deve forcar
+   // regravacao do state.bin. Um Epoch NAO e' tocado: a duracao continua valendo entre reinicios.
+   if (state.powerSince.value != 0 && demoteSessionTimestamp(state.powerSince)) {
+      changed = true;
+   }
+
    return changed;
 }

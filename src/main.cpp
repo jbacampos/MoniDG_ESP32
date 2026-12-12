@@ -12,6 +12,7 @@
 #include "config.h"
 #include "credentials.h"
 #include "env_tag.h"
+#include "event_duration.h"
 #include "input_monitor.h"
 #include "ota.h"
 #include "session_lifecycle.h"
@@ -554,6 +555,13 @@ void onTimeSynced(const char *source) {
       changed = true;
    }
 
+   // Instante da mudanca do estado atual (/s "Estado inalterado por ..."): mesma regra, com a mesma
+   // sentinela de "desconhecido". Sem resolver, a linha ficaria "desconhecida" a sessao inteira depois
+   // de o NTP entrar.
+   if (persisted.powerSince.value != 0 && timeSource.resolve(persisted.powerSince)) {
+      changed = true;
+   }
+
    if (changed) {
       saveState();
    }
@@ -695,7 +703,9 @@ void handleTransition(const PowerState &current, const Timestamp &ts) {
                        static_cast<unsigned long>(REDE_FAIL_GRACE_MS), tsKindText(ts.kind), static_cast<unsigned>(ts.value));
       }
 
+      // Instante do estado atual: a queda abre a janela e o estado composto (rede ja' em 0) comeca aqui.
       persisted.power = current;
+      persisted.powerSince = ts;
       saveState();
       return;
    }
@@ -721,6 +731,7 @@ void handleTransition(const PowerState &current, const Timestamp &ts) {
 
       redeGraceSubEventRecorded = false;
       persisted.power = current;
+      persisted.powerSince = ts;
       saveState();
       return;
    }
@@ -735,6 +746,7 @@ void handleTransition(const PowerState &current, const Timestamp &ts) {
    }
 
    persisted.power = current;
+   persisted.powerSince = ts;
 
    if (redeChanged) {
       Serial.printf("[%lu] TG: TRANSICAO rede=%d ts kind=%s value=%u\n", static_cast<unsigned long>(millis()), current.redeDisponivel ? 1 : 0,
@@ -848,6 +860,8 @@ void reconcileBoot() {
       // Image absent/unreadable or not yet reliable: the measured baseline becomes the state and the
       // mandatory boot snapshot is recorded with this boot's reason.
       persisted.power = actual;
+      // Sem historico confiavel a duracao do estado comeca a ser contada deste boot.
+      persisted.powerSince = timeSource.now();
       persisted.alive.timestamp = timeSource.now();
       persisted.alive.redeDisponivel = actual.redeDisponivel;
       persisted.tgNotifiedRede = actual.redeDisponivel;
@@ -878,6 +892,12 @@ void reconcileBoot() {
 
    // A grace window still pending at reboot survives: it is never turned into a FALTA by the reboot.
    if (persisted.redeFailGraceActive) {
+      // O estado pode ter mudado com o aparelho desligado: nesse caso a duracao do estado comeca neste
+      // boot. Se continua o mesmo, o `powerSince` persistido e' mantido (um Epoch atravessa o reboot).
+      if (!samePowerState(actual, persisted.power)) {
+         persisted.powerSince = timeSource.now();
+      }
+
       persisted.power = actual;
 
       if (after) {
@@ -905,6 +925,9 @@ void reconcileBoot() {
       persisted.redeFailStarted = persisted.alive.timestamp; // best estimate of the fall instant
       redeFailGraceMillis = millis();
       redeFailState = actual;
+      // Mesma estimativa da queda e' o inicio do estado atual (o ultimo instante em que se sabe que o
+      // estado anterior valia).
+      persisted.powerSince = persisted.alive.timestamp;
       persisted.power = actual;
 
       Serial.printf("[%lu] REDE: queda detectada no boot (graca %lums)\n", static_cast<unsigned long>(millis()),
@@ -923,6 +946,12 @@ void reconcileBoot() {
       // reconciled at THIS boot's instant (never back-dated into a fabricated past).
       reconstructed = timeSource.now();
       hasReconstruction = true;
+   }
+
+   // Estado igual ao persistido (inclusive atravessando o reboot): a contagem continua. Estado diferente
+   // sem transicao observada (caso C: a rede voltou com o aparelho desligado): comeca neste boot.
+   if (!samePowerState(actual, persisted.power)) {
+      persisted.powerSince = hasReconstruction ? reconstructed : timeSource.now();
    }
 
    persisted.power = actual;
@@ -1003,6 +1032,10 @@ void resetCrossEnvironmentStore() {
    // A duracao da queda e os textos longos pertencem ao ambiente que esta sendo abandonado.
    persisted.lastFallTs = Timestamp{};
    persisted.longTexts.clear();
+   // A duracao do estado atual tambem e' do ambiente abandonado. O `powerSince` NAO fica zerado: o
+   // estado que vale agora neste ambiente comecou a ser contado neste boot (um "desconhecida" aqui so'
+   // confundiria, porque a leitura atual e' uma medida real do ambiente novo).
+   persisted.powerSince = timeSource.now();
 
    // A janela de carencia e o espelho da linha visual TAMBEM sao do ambiente abandonado. Sem isso, uma
    // queda detectada no destino anterior seria confirmada AQUI, com o instante e o snapshot de la (o
@@ -1109,9 +1142,9 @@ void handleTelegramCommands(uint32_t now) {
    // seja igual ou anterior a instalada (recuperar uma gravacao suspeita ou voltar a uma versao). A tag
    // continua tendo de ser valida e trazer o asset; so' a comparacao e' ignorada.
    //
-   // Em DOIS PASSOS (achado F37, molde do /reset do MoniRes_ESP32): "/ota force" apenas ARMA e responde
-   // pedindo a confirmacao; "/ota force ok" executa. Assim um downgrade/reinstalacao nunca acontece com um
-   // unico comando digitado por engano.
+   // Em DOIS PASSOS: "/ota force" consulta a release, ARMA o pedido (RAM, 30 s) e mostra as duas versoes
+   // pedindo a confirmacao; "/ota force ok" executa. Um downgrade/reinstalacao nunca acontece com um unico
+   // comando digitado por engano.
    bool otaForce = false;
    bool otaRequested = false;
 
@@ -1125,7 +1158,7 @@ void handleTelegramCommands(uint32_t now) {
       if (!valid) {
          Serial.println("Comando /ota force ok sem pedido valido (ou fora do prazo); nada foi instalado.");
 
-         telegram.sendText("Nenhum /ota force aguardando confirmação (ou o prazo de 2 min venceu). Nada foi instalado.");
+         telegram.sendText("Nenhum /ota force aguardando confirmação (ou o prazo de 30s venceu). Nada foi instalado.");
       } else {
          otaRequested = true;
          otaForce = true;
@@ -1139,15 +1172,39 @@ void handleTelegramCommands(uint32_t now) {
 
       if (telegram.commandOtaRequested(forceCommand)) {
          if (forceCommand) {
-            // PASSO 1: so' arma. Nenhuma consulta ao GitHub e' feita aqui.
-            otaForceArmed = true;
-            otaForceArmedAt = millis();
+            // PASSO 1: consulta a release SO' para mostrar as duas versoes e confirmar que ha' algo
+            // instalavel antes de armar. Nada e' instalado aqui.
+            //
+            // A consulta usa force=true para reaproveitar a MESMA regra de aceitacao da instalacao
+            // forcada: Newer = da' para instalar; UpToDate = tag invalida/rascunho/pre-lancamento (nao
+            // arma); Unknown = sem rede/limite.
+            Serial.println("Comando /ota force recebido; consultando a versao publicada antes de armar.");
 
-            Serial.println("Comando /ota force recebido; pedido ARMADO (aguardando confirmacao).");
+            telemetry.closeConnection();
 
-            telegram.sendText("Confirmação necessária: /ota force reinstala a versão publicada, mesmo igual ou "
-                              "anterior à instalada (pode ser um downgrade).\n"
-                              "Envie /ota force ok em até 2 min para confirmar.");
+            String remoteVersion;
+            String assetUrl;
+
+            const Ota::VersionStatus published = ota.checkVersion(remoteVersion, assetUrl, true);
+
+            if (published == Ota::VersionStatus::Unknown) {
+               Serial.println("OTA: versao publicada indisponivel; /ota force NAO foi armado.");
+
+               telegram.sendText("Não foi possível verificar a versão publicada no GitHub. Nada foi armado nem instalado.");
+            } else if (published == Ota::VersionStatus::UpToDate) {
+               Serial.printf("OTA: /ota force sem instalacao (tag publicada \"%s\" invalida/rascunho/pre-lancamento)\n", remoteVersion.c_str());
+
+               telegram.sendText(String("A versão publicada (") + remoteVersion +
+                                 ") não é instalável (rascunho, pré-lançamento ou versão inválida). Nada foi armado.");
+            } else {
+               otaForceArmed = true;
+               otaForceArmedAt = millis();
+
+               Serial.printf("Comando /ota force ARMADO (publicada=%s, instalada=%s).\n", remoteVersion.c_str(), FIRMWARE_VERSION);
+
+               telegram.sendText(String("Versão instalada: ") + FIRMWARE_VERSION + "\nVersão publicada no GitHub: " + remoteVersion +
+                                 "\nTem certeza? Para confirmar, envie o comando abaixo em até 30s:\n/ota force ok");
+            }
          } else {
             otaRequested = true;
          }
@@ -1293,6 +1350,18 @@ void handleTelegramCommands(uint32_t now) {
          // Mesma honestidade do aviso de boot: sem referencia de relogio a linha diz isso em vez de
          // imprimir um instante inventado.
          info.clockText = "sem NTP (sincroniza depois)";
+      }
+
+      // Ha' quanto tempo o estado composto esta' inalterado (a ultima transicao CONFIRMADA). A duracao so'
+      // e' publicada quando os dois carimbos sao comparaveis (Epoch com Epoch, ou SessionMillis do mesmo
+      // boot) - a MESMA regra do "Duração:" do RETORNO; sem isso a linha diz que e' desconhecida, nunca um
+      // valor inventado. `powerSince` e' persistido: um Epoch atravessa o reboot e a contagem continua.
+      char stateDuration[24];
+
+      if (persisted.powerSince.value != 0 && formatEventElapsed(persisted.powerSince, timeSource.now(), stateDuration, sizeof(stateDuration))) {
+         info.stateSinceText = stateDuration;
+      } else {
+         info.stateSinceText = "";
       }
 
       char message[640];

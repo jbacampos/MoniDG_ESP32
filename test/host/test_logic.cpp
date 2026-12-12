@@ -469,14 +469,19 @@ void testSessionLifecycle() {
    state.tgTimestamp.value = 2000;
    state.redeFailStarted.kind = TsKind::SessionMillis;
    state.redeFailStarted.value = 3000;
+   // Instante da mudanca do estado atual (/s): tambem e' um carimbo de sessao.
+   state.powerSince.kind = TsKind::SessionMillis;
+   state.powerSince.value = 4000;
 
    EXPECT(demotePersistedSessionTimestamps(state));
    EXPECT(state.alive.timestamp.kind == TsKind::LostSession);
    EXPECT(state.tgTimestamp.kind == TsKind::LostSession);
    EXPECT(state.redeFailStarted.kind == TsKind::LostSession);
+   EXPECT(state.powerSince.kind == TsKind::LostSession);
    EXPECT(state.alive.timestamp.value == 1000);
    EXPECT(state.tgTimestamp.value == 2000);
    EXPECT(state.redeFailStarted.value == 3000);
+   EXPECT(state.powerSince.value == 4000);
    EXPECT(!demotePersistedSessionTimestamps(state));
 
    // Um estado que ja estava em epoch (sincronizado antes do reboot) nao e rebaixado.
@@ -487,14 +492,18 @@ void testSessionLifecycle() {
    synced.tgTimestamp.value = epochAtSync + 1;
    synced.redeFailStarted.kind = TsKind::Epoch;
    synced.redeFailStarted.value = epochAtSync + 2;
+   synced.powerSince.kind = TsKind::Epoch;
+   synced.powerSince.value = epochAtSync + 3;
 
    EXPECT(!demotePersistedSessionTimestamps(synced));
    EXPECT(synced.alive.timestamp.kind == TsKind::Epoch);
    EXPECT(synced.tgTimestamp.kind == TsKind::Epoch);
    EXPECT(synced.redeFailStarted.kind == TsKind::Epoch);
+   EXPECT(synced.powerSince.kind == TsKind::Epoch);
    EXPECT(synced.alive.timestamp.value == epochAtSync);
    EXPECT(synced.tgTimestamp.value == epochAtSync + 1);
    EXPECT(synced.redeFailStarted.value == epochAtSync + 2);
+   EXPECT(synced.powerSince.value == epochAtSync + 3);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1243,11 +1252,12 @@ void testVisualBand() {
 // introduced later start at their safe defaults. An unknown size is rejected.
 // ---------------------------------------------------------------------------------------------
 void testStateMigration() {
-   const size_t sizes[10] = {60, 68, 76, 84, 120, 636, 764, 776, 1244, 1248};
+   const size_t sizes[11] = {60, 68, 76, 84, 120, 636, 764, 776, 1244, 1248, 1636};
 
-   EXPECT(sizeof(PersistedState) == 1636);
+   // 1636 (1.7.9/1.8.0) + o instante da mudanca do estado atual (Timestamp, 8 B) = 1644.
+   EXPECT(sizeof(PersistedState) == 1644);
 
-   for (size_t s = 0; s < 10; ++s) {
+   for (size_t s = 0; s < 11; ++s) {
       const size_t size = sizes[s];
       const int fixtureFailures = failures;
 
@@ -1284,6 +1294,8 @@ void testStateMigration() {
       full.visualDeletePendingId = 888;
       full.lastBootMessageId = 999;
       full.bootDeletePendingId = 1010;
+      full.powerSince.kind = TsKind::Epoch;
+      full.powerSince.value = 660;
       // Fill the visual queue so its preservation (>= 120 bytes) can be checked below.
       full.visualQueue.push(makeState(false, false, true, false));
       full.visualQueue.push(makeState(true, true, false, false));
@@ -1398,6 +1410,11 @@ void testStateMigration() {
          EXPECT(m.visualCarrierKind == 0);
          EXPECT(m.visualCarrierBase[0] == 0);
       }
+
+      // Instante da mudanca do estado atual (rodada final, apendice depois de 1636): nenhum state.bin
+      // anterior tem o campo, entao ele nasce "desconhecido" (value 0) - o /s diz "duração desconhecida"
+      // ate' a proxima transicao.
+      EXPECT(m.powerSince.value == 0);
 
       printf("  migracao %3u B -> %u B: %s\n", static_cast<unsigned>(size), static_cast<unsigned>(sizeof(PersistedState)),
              (failures == fixtureFailures) ? "OK" : "FALHOU");
@@ -1595,12 +1612,12 @@ void testTgCommandParsing() {
 // janela. O chamador consome o pedido sempre, portanto um "/ota force ok" solto nunca instala nada.
 // ---------------------------------------------------------------------------------------------
 void testOtaForceConfirmation() {
-   constexpr uint32_t window = 120000UL; // TELEGRAM_OTA_FORCE_CONFIRM_MS
+   constexpr uint32_t window = 30000UL; // TELEGRAM_OTA_FORCE_CONFIRM_MS (30 s)
 
    EXPECT(!otaForceConfirmValid(false, 0, window));         // nada armado
    EXPECT(!otaForceConfirmValid(false, 1000, window));      // nada armado, com tempo decorrido
    EXPECT(otaForceConfirmValid(true, 0, window));           // confirmacao imediata
-   EXPECT(otaForceConfirmValid(true, 60000, window));       // no meio da janela
+   EXPECT(otaForceConfirmValid(true, 15000, window));       // no meio da janela
    EXPECT(otaForceConfirmValid(true, window, window));      // limite, inclusive
    EXPECT(!otaForceConfirmValid(true, window + 1, window)); // 1 ms depois: expirou
 
@@ -1681,8 +1698,18 @@ void testStatusMessage() {
    EXPECT(strstr(msg, "\nHeap: 228k livre, min 222k") != nullptr);
    EXPECT(strstr(msg, "\nHora: 13:30") != nullptr);
    EXPECT(strstr(msg, "\nEnergia: \xF0\x9F\x9F\xA2 \xF0\x9F\x94\xB5 \xE2\x9A\xAA \xE2\x9A\xAA") != nullptr);
-   EXPECT(strstr(msg, "\nEstado: rede=1 alim=1 offgrid=0 gerador=0") != nullptr);
+   // A listagem "Estado: rede=.. alim=.." saiu (repetia a linha Energia); o que ficou foi a duracao do
+   // estado atual. Sem um valor comparavel a linha diz que e' desconhecida - nunca um numero inventado.
+   EXPECT(strstr(msg, "\nEstado: rede=") == nullptr);
+   EXPECT(strstr(msg, "\nEstado inalterado: duração desconhecida") != nullptr);
    EXPECT(strstr(msg, "Estados atuais") == nullptr); // the textual listing is gone
+
+   // Com a duracao fornecida pelo chamador (event_duration.h), a linha publica o valor.
+   info.stateSinceText = "1d 2h 5m 7s";
+   buildStatusMessage(s, info, msg, sizeof(msg));
+   EXPECT(strstr(msg, "\nEstado inalterado por 1d 2h 5m 7s") != nullptr);
+   EXPECT(strstr(msg, "desconhecida") == nullptr);
+   info.stateSinceText = "";
 
    // Without Wi-Fi the network line says so instead of printing "0.0.0.0 (0 dBm)".
    info.wifiUp = false;
@@ -1694,10 +1721,11 @@ void testStatusMessage() {
    info.ip = "192.168.68.61";
    info.rssi = -64;
 
-   // A different state flips exactly the matching indicators and the numeric flags.
+   // A different state flips exactly the matching indicators (the numeric flags no longer travel: the
+   // last line is the state duration).
    buildStatusMessage(makeState(false, false, true, true), info, msg, sizeof(msg));
    EXPECT(strstr(msg, "Energia: \xE2\x9A\xAA \xE2\x9A\xAA \xF0\x9F\x9F\xA1 \xF0\x9F\x94\xB4") != nullptr);
-   EXPECT(strstr(msg, "Estado: rede=0 alim=0 offgrid=1 gerador=1") != nullptr);
+   EXPECT(strstr(msg, "\nEstado: rede=") == nullptr);
 
    // The version is a parameter of the builder (the firmware passes FIRMWARE_VERSION).
    info.version = "9.9.9";

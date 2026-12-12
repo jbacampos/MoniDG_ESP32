@@ -521,6 +521,17 @@ struct PersistedState {
    // continuar sendo reconhecido (ver o comentario de VisualCarrierKind).
    uint8_t visualCarrierKind = 0; // VisualCarrierKind (legado)
    char visualCarrierBase[VISUAL_CARRIER_BASE_MAX] = {0}; // legado
+
+   // --- Apendado pela 1.8.0 (rodada final, /s com a duracao do estado atual) ---
+   //
+   // Instante da ultima mudanca CONFIRMADA do estado composto (o mesmo carimbo do registro de historico).
+   // O /s publica "Estado inalterado por <duracao>" a partir dele. `value == 0` e' a sentinela de
+   // "desconhecido" (campo nunca preenchido, reset de ambiente ou baseline sem referencia): nesse caso a
+   // linha diz que a duracao e' desconhecida em vez de inventar um instante. Um Epoch SOBREVIVE ao reboot
+   // (a duracao continua valendo); um SessionMillis de sessao anterior e' rebaixado em session_lifecycle.h.
+   // Appended at the END to keep every earlier field offset: o state.bin de 1636 B (1.7.9/1.8.0) e' um
+   // prefixo exato deste layout.
+   Timestamp powerSince{};
 };
 
 // Reason of a boot/reboot. The CODE is the STABLE value published (as a NUMBER) to ThingsBoard

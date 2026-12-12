@@ -994,3 +994,16 @@ Delta desta rodada (detalhes em `docs/ETAPA13_CHECKLIST.md` secao 21 e riscos/de
 > nao ha compilador de host (ver F37l). `pio run`: SUCCESS, 0 warnings, Flash 1.069.753 B (68,0%),
 > RAM 51.632 B (15,8%).
 
+### Ajustes de produto (12/12/2026) - /s e /ota force
+
+| Arquivo | Delta | Motivo |
+|---|---|---|
+| `include/types.h` | `PersistedState::powerSince` (apendado no fim; `sizeof` 1636 -> 1644) | duracao do estado atual no /s |
+| `include/state_store.h` | `1636` em `kLegacySizes` | migracao de um state.bin de 1.8.0 |
+| `include/session_lifecycle.h` | rebaixa `powerSince` (SessionMillis -> LostSession; Epoch permanece) | regra de sessao |
+| `include/status_msg.h` | `StatusInfo::stateSinceText`; ultima linha do /s vira `Estado inalterado por ...`; `/help` com prazo de 30 s | pedido de produto |
+| `src/main.cpp` | `powerSince` nos caminhos de transicao/boot/ambiente, resolucao no sync, duracao no /s; `/ota force` consulta a release antes de armar e mostra as duas versoes; janela de 30 s | pedidos de produto |
+| `include/config.h` | `TELEGRAM_OTA_FORCE_CONFIRM_MS` 120000 -> 30000 | 30 s |
+| `test/host/test_logic.cpp` | layout 1644 + prefixo 1636, `powerSince` no rebaixamento, linha nova do /s, janela de 30 s | cobertura |
+
+

@@ -253,10 +253,10 @@ constexpr uint16_t TELEGRAM_MAX_STEP_ATTEMPTS = 20;
 
 // Janela de CONFIRMACAO do /ota force (dois passos, no molde do /reset do MoniRes_ESP32).
 //
-// "/ota force" apenas ARMA o pedido (RAM; um reboot desarma) e responde pedindo a confirmacao;
-// "/ota force ok" executa, desde que dentro desta janela. Assim uma reinstalacao/downgrade nunca acontece
-// com um unico comando digitado por engano.
-constexpr uint32_t TELEGRAM_OTA_FORCE_CONFIRM_MS = 120000UL;
+// "/ota force" consulta a versao publicada, ARMA o pedido (RAM; um reboot desarma) e responde com as duas
+// versoes pedindo a confirmacao; "/ota force ok" executa, desde que dentro desta janela. Assim uma
+// reinstalacao/downgrade nunca acontece com um unico comando digitado por engano.
+constexpr uint32_t TELEGRAM_OTA_FORCE_CONFIRM_MS = 30000UL; // 30 s
 
 // Rede de seguranca do poll de comandos: uma fase parada por muito tempo deixa de bloquear
 // getUpdates().

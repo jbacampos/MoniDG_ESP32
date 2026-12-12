@@ -238,7 +238,7 @@ aceite - a conversao dos registros **desta** sessao:
   - **`/ota`** — instala a release publicada **se** ela for posterior à instalada;
   - **`/ota force`** — **arma** a reinstalação da release publicada (mesmo igual ou anterior, para
     reinstalar uma gravação suspeita ou voltar de versão) e responde pedindo confirmação;
-  - **`/ota force ok`** — **confirma** o `/ota force` armado, dentro de 2 min
+  - **`/ota force ok`** — **confirma** o `/ota force` armado, dentro de 30 s
     (`TELEGRAM_OTA_FORCE_CONFIRM_MS`). Sem a confirmação nada é instalado: um downgrade nunca acontece
     com um único comando. Um reboot desarma. Qualquer outro argumento invalida o comando.
 - Uma sequencia de notificacao em andamento nao bloqueia o poll: se uma fase nao avanca por
@@ -304,10 +304,10 @@ Hora: sem NTP (sincroniza depois)
   e o aparelho **não** reinicia.
 - **`/ota force`** (1.7.7, em dois passos desde a 1.8.0): dispensa a comparação de versão e instala a
   release publicada **mesmo igual ou anterior** à instalada (reinstalar uma gravação suspeita ou voltar
-  a uma versão). O primeiro comando apenas **arma** e responde pedindo confirmação; `/ota force ok`
-  (até 2 min) executa. A tag continua tendo de ser válida e trazer o asset — rascunho, pré-lançamento e
-  tag malformada seguem recusados; nesse caso a resposta é explícita (`Forçado, mas a versão publicada
-  (...) não é uma versão válida`). A decisão é da
+  a uma versão). O primeiro comando consulta a release e responde com as **duas versões** (instalada e
+  publicada), pedindo confirmação; `/ota force ok` (até 30 s) executa. A tag continua tendo de ser válida e
+  trazer o asset — rascunho, pré-lançamento e tag malformada seguem recusados (e o pedido nem é armado);
+  nesse caso a resposta é explícita (`A versão publicada (...) não é instalável`). A decisão é da
   função pura `ota_version::shouldInstall(tag, instalada, force)`, coberta pelo harness.
 - **Download do asset em duas etapas** (1.8.0): o `/ota` guarda a URL da **API**
   (`.../releases/assets/<id>`) e o boot seguinte faz o download com o redirecionamento tratado pelo
