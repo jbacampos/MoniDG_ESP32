@@ -868,9 +868,50 @@ um panic (`Guru Meditation`) não deixava evidência nenhuma no aparelho. A anti
 | Leitura/limpeza | `esptool.py read_flash 0x3F0000 0x10000 coredump.bin` / `erase_region 0x3F0000 0x10000` (comandos no cabeçalho do `partitions.csv`) |
 | Artefato | `dist/MoniDG.bin` **1.078.304 B**, MD5 `25E42EF1507ED8B37FC1AB3CB663A1AD` — **igual ao MD5 do banner da placa**, ou seja, e' exatamente a imagem gravada (candidata da release 2.0.0) |
 | Ferramenta | `tools/analisa_ensaio.ps1`: o contador de boots procurava `MoniDG_ESP32 - ` (sufixo do `FIRMWARE_STAGE`, removido); agora casa `^\s*MoniDG_ESP32\s*$` |
+| Captura | `tools/captura_serial.ps1` grava em lote (4 KiB/200 ms), lê por `ReadExisting()` com `ReadBufferSize` de 16 KiB e decodifica UTF-8 (antes: `AutoFlush` por linha perdia 1–5 % das linhas nas rajadas e o ASCII trocava os acentos por `?`). O firmware de bancada usa `Serial.setTxBufferSize(4096)` atrás de `BENCH_FEATURES` |
 
-**Ensaio de 2 h**: iniciado em 12/12 às 08:55 (`%TEMP%\soak_e13.txt`, `tools\captura_serial.cmd
--Seconds 7200`). Resultado (`tools\analisa_ensaio.cmd`) a consolidar nesta seção quando terminar.
+**Ensaio de 2 h (08:55:15 → 10:55:16) - PROVADO.** Log `%TEMP%\soak_e13.txt` (6.137 linhas);
+saída de `tools\analisa_ensaio.cmd`:
+
+| Métrica | Resultado |
+|---|---|
+| Janela | 2h00m01s |
+| Reinícios | **0** (`banners de boot = 0`) |
+| Watchdog/panic | **0** |
+| Fila ThingsBoard | `gaps=0`; `pending.bin` sempre drenado (4 B, 0 registros) |
+| Erros de VFS/FS | 0 |
+| Wi-Fi / NTP | `CONNECTED` / `ntp=1` em todos os diagnósticos (RSSI −20…−25 dBm) |
+| Polls do Telegram | 317: 314 OK e **3 falhas transitórias** (`start_ssl_client: -1`, ~2 s), recuperadas no poll seguinte |
+| Heap mínimo | 120.904 B; caiu 6,6 KB na 1ª meia hora e **estabilizou** (8 B de variação na última hora) → fragmentação do TLS, não vazamento |
+| Pior intervalo de amostragem | 8.497 ms, durante a consulta do `/ota`; 330 avisos ≈ 1 por poll (bloqueio de TLS, já documentado) |
+
+O ensaio exercitou o caminho completo, não só repouso:
+
+- **queda real às 09:01**: `LEDs aguardando o aviso da queda` (carência) → sticker 1304 → texto 1305
+  com a faixa → `FALTA concluida total=10112ms`;
+- **manutenção dos 36 h** exercitada ao vivo pela primeira vez: `sticker: texto simplificado id=1240`;
+- **duas transições do ATS às 09:45** (0,7 s entre elas): dois registros no ThingsBoard e **uma** faixa
+  (1317) - a coalescência de 2 s funcionou;
+- **comandos**: `/s` OK; `/ota` → "já atualizado"; `/ota force ok` sem pedido armado → recusado;
+  2× `/ota force` armados e expirados **sem instalar**; `/help` OK (prova a janela de 30 s e a mensagem
+  com as duas versões).
+
+**Achado antes de encerrar**: o asset `MoniDG.bin` da release **v2.0.0 tem 1.076.448 B**, mas o
+binário final (e o que roda) tem **1.078.304 B** (MD5 `25E42EF1507ED8B37FC1AB3CB663A1AD`). Como a tag é
+a mesma, `/ota` responde "já atualizado" e um `/ota force` instalaria a build ANTIGA - o asset precisa
+ser republicado com o `dist/MoniDG.bin` atual.
+
+**Observação (por desenho)**: na queda das 09:01 o registro da FALTA entra **retro-datado** (instante da
+queda) depois do sub-evento do ATS, então a ordem de inserção no `pending.bin` não é cronológica
+(848,5 → 850,3 → 849,6 s). O ThingsBoard ordena por `ts`, portanto o gráfico fica correto; é o
+comportamento da carência (F18/F33), registrado para não surpreender um `printHistory` futuro.
+
+**Instrumentação**: a captura perdia ~1–5 % das linhas nos blocos de ~12 linhas de cada requisição
+(`sendMessage inicio=8` × `chat_id=4`, `UPD REQUEST=317` × `RESULT=314`). Corrigido nos dois lados:
+`tools/captura_serial.ps1` grava em lote (4 KiB/200 ms), lê por `ReadExisting()` com buffer de 16 KiB e
+decodifica UTF-8; o firmware de bancada usa `Serial.setTxBufferSize(4096)` **atrás de
+`BENCH_FEATURES`** (em campo não há custo de RAM).
+
 
 
 

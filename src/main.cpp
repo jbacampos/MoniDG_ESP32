@@ -2161,6 +2161,14 @@ void runPendingOtaIfRequested() {
 } // namespace
 
 void setup() {
+   // Buffer de TX maior SO' em bancada (BENCH_FEATURES): cada requisicao do Telegram imprime um bloco
+   // de ~12 linhas (~1,2 KB) de uma vez; com o anel de 256 B o `write` pode estourar o timeout e
+   // descartar bytes, e a captura perde linhas no meio do bloco. Em campo o log serial nao e' consumido
+   // em tempo real e esses ~4 KiB de heap nao se pagam.
+   if (BENCH_FEATURES) {
+      Serial.setTxBufferSize(4096);
+   }
+
    Serial.begin(115200);
 
    // Identify the running image before anything else: the sketch MD5 changes with any byte of the
