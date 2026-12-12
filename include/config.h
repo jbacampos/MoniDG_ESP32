@@ -42,7 +42,6 @@ constexpr uint32_t WIFI_RETRY_MS = 10000;
 
 constexpr char FIRMWARE_VERSION[] = "1.8.0";
 constexpr char DEVICE_ID[] = "DG-01";
-constexpr char FIRMWARE_STAGE[] = "Etapa 12 - OTA (github) e aviso de boot";
 
 // -----------------------------------------------------------------------------
 // Modo de teste - a UNICA chave de roteamento teste/producao
@@ -242,6 +241,13 @@ constexpr uint32_t TELEGRAM_RETRY_AFTER_MAX_S = 900UL;
 // Tentativas consecutivas da MESMA etapa antes de abandonar a sequencia.
 constexpr uint16_t TELEGRAM_MAX_STEP_ATTEMPTS = 20;
 
+// Janela de CONFIRMACAO do /ota force (dois passos, no molde do /reset do MoniRes_ESP32).
+//
+// "/ota force" apenas ARMA o pedido (RAM; um reboot desarma) e responde pedindo a confirmacao;
+// "/ota force ok" executa, desde que dentro desta janela. Assim uma reinstalacao/downgrade nunca acontece
+// com um unico comando digitado por engano.
+constexpr uint32_t TELEGRAM_OTA_FORCE_CONFIRM_MS = 120000UL;
+
 // Rede de seguranca do poll de comandos: uma fase parada por muito tempo deixa de bloquear
 // getUpdates().
 constexpr uint32_t TELEGRAM_PHASE_STUCK_MS = 120000UL;
@@ -267,6 +273,11 @@ constexpr char OTA_USER_AGENT[] = "MoniDG-ESP32-OTA/1.0";
 
 constexpr uint32_t OTA_HTTP_TIMEOUT_MS = 15000UL;  // uma requisicao (consulta ou download)
 constexpr uint32_t OTA_IDLE_TIMEOUT_MS = 20000UL;  // download sem bytes novos
+
+// Saltos de redirecionamento aceitos no download do asset (achado F37). O endpoint da API responde 302
+// para o CDN em um salto; o segundo cobre uma troca de host intermediaria. Cada salto e' uma requisicao
+// nova SEM o token do GitHub (o destino e' publico).
+constexpr uint8_t OTA_MAX_REDIRECTS = 2;
 
 // Espera LIMITADA pela rede no boot que executa um /ota pendente (valor da origem). Sem isso a
 // tentativa roda antes de a interface subir e falha na hora com http=-1 - foi exatamente o que a

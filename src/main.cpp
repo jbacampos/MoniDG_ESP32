@@ -22,6 +22,7 @@
 #include "telegram.h"
 #include "telegram_notifier.h"
 #include "telemetry.h"
+#include "tg_commands.h"
 #include "tg_maint.h"
 #include "tg_transport.h"
 #include "time_source.h"
@@ -167,6 +168,11 @@ uint32_t lastBootCheckpoint = 0;
 // Set when a pending /ota was attempted in THIS boot and the image was NOT installed. It only changes
 // the boot notice text: the reboot really was caused by /ota, but the update did not happen.
 bool otaFailedThisBoot = false;
+
+// /ota force em DOIS PASSOS (achado F37, molde do /reset do MoniRes_ESP32): o primeiro comando ARMA o
+// pedido e o segundo confirma dentro de TELEGRAM_OTA_FORCE_CONFIRM_MS. RAM only: um reboot desarma.
+bool otaForceArmed = false;
+uint32_t otaForceArmedAt = 0;
 // True when state.bin was loaded, i.e. the persisted stamps belong to a PREVIOUS session and must
 // be demoted before anything can try to resolve them.
 bool haveState = false;
@@ -239,7 +245,7 @@ void printBootBanner() {
 
    Serial.println();
    Serial.println("==================================================================");
-   Serial.printf(" MoniDG_ESP32 - %s\n", FIRMWARE_STAGE);
+   Serial.println(" MoniDG_ESP32");
    Serial.printf(" fw=%s dev=%s plataforma=ESP32 build=%s %s\n", FIRMWARE_VERSION, DEVICE_ID, __DATE__, __TIME__);
    Serial.println("==================================================================");
    Serial.printf("CHIP  : %s rev %u | %u nucleos @ %u MHz\n", ESP.getChipModel(), static_cast<unsigned>(ESP.getChipRevision()),
@@ -955,7 +961,10 @@ void writeEnvTag(uint8_t tag) {
 // Clears everything that belongs to the OTHER environment: the ThingsBoard history and every persisted
 // Telegram id/offset/queue. Called only when the environment tag changes.
 void resetCrossEnvironmentStore() {
-   const uint32_t pending = tbQueue.count() - persisted.tbLogHead;
+   // Subtracao protegida (achado F37): este log roda ANTES do limite de tbLogHead aplicado no setup(), e
+   // uma fila truncada pode deixar head > count - o valor impresso era um underflow de ~4 bilhoes.
+   const uint32_t queued = tbQueue.count();
+   const uint32_t pending = (persisted.tbLogHead < queued) ? (queued - persisted.tbLogHead) : 0;
 
    resetQueueKeepingHeader();
    persisted.tbGapCount = 0;
@@ -1090,9 +1099,53 @@ void handleTelegramCommands(uint32_t now) {
    // `/ota force` (1.7.7) dispensa a COMPARACAO de versao: reinstala a release publicada mesmo que ela
    // seja igual ou anterior a instalada (recuperar uma gravacao suspeita ou voltar a uma versao). A tag
    // continua tendo de ser valida e trazer o asset; so' a comparacao e' ignorada.
+   //
+   // Em DOIS PASSOS (achado F37, molde do /reset do MoniRes_ESP32): "/ota force" apenas ARMA e responde
+   // pedindo a confirmacao; "/ota force ok" executa. Assim um downgrade/reinstalacao nunca acontece com um
+   // unico comando digitado por engano.
    bool otaForce = false;
+   bool otaRequested = false;
 
-   if (telegram.commandOtaRequested(otaForce)) {
+   // A confirmacao vem PRIMEIRO: se as duas mensagens chegarem no mesmo lote, o pedido armado no lote
+   // anterior e' o que o operador esta confirmando. O pedido e' consumido SEMPRE (nao vale para a proxima).
+   if (telegram.commandOtaForceConfirmRequested()) {
+      const bool valid = otaForceConfirmValid(otaForceArmed, static_cast<uint32_t>(millis() - otaForceArmedAt), TELEGRAM_OTA_FORCE_CONFIRM_MS);
+
+      otaForceArmed = false;
+
+      if (!valid) {
+         Serial.println("Comando /ota force ok sem pedido valido (ou fora do prazo); nada foi instalado.");
+
+         telegram.sendText("Nenhum /ota force aguardando confirmação (ou o prazo de 2 min venceu). Nada foi instalado.");
+      } else {
+         otaRequested = true;
+         otaForce = true;
+
+         Serial.println("Comando /ota force confirmado; verificando versao publicada.");
+      }
+   }
+
+   if (!otaRequested) {
+      bool forceCommand = false;
+
+      if (telegram.commandOtaRequested(forceCommand)) {
+         if (forceCommand) {
+            // PASSO 1: so' arma. Nenhuma consulta ao GitHub e' feita aqui.
+            otaForceArmed = true;
+            otaForceArmedAt = millis();
+
+            Serial.println("Comando /ota force recebido; pedido ARMADO (aguardando confirmacao).");
+
+            telegram.sendText("Confirmação necessária: /ota force reinstala a versão publicada, mesmo igual ou "
+                              "anterior à instalada (pode ser um downgrade).\n"
+                              "Envie /ota force ok em até 2 min para confirmar.");
+         } else {
+            otaRequested = true;
+         }
+      }
+   }
+
+   if (otaRequested) {
       Serial.printf("Comando /ota%s recebido. Verificando versao publicada.\n", otaForce ? " force" : "");
 
       // Libera o contexto TLS do ThingsBoard antes da checagem: dois clientes TLS ao mesmo tempo
@@ -1121,6 +1174,16 @@ void handleTelegramCommands(uint32_t now) {
       } else {
          Serial.printf("OTA: %s %s (instalada %s); pedido a persistir\n", otaForce ? "reinstalando" : "nova versao", remoteVersion.c_str(),
                        FIRMWARE_VERSION);
+
+         // A URL do asset precisa caber em PersistedState::otaAssetUrl (achado F37). O checkVersion() ja'
+         // recusa o que nao cabe; esta checagem existe porque o snprintf abaixo TRUNCARIA em silencio e o
+         // boot do OTA baixaria um endereco invalido depois desta resposta prometer a atualizacao.
+         if (assetUrl.length() >= OTA_ASSET_URL_MAX) {
+            Serial.printf("OTA: URL do asset (%u B) excede OTA_ASSET_URL_MAX (%u B); nada foi instalado.\n",
+                          static_cast<unsigned>(assetUrl.length()), static_cast<unsigned>(OTA_ASSET_URL_MAX));
+            telegram.sendText("A URL do asset excede o limite de armazenamento do aparelho. Atualização não iniciada.");
+            return;
+         }
 
          // A ORDEM importa: gravar e conferir o pedido ANTES de avisar e reiniciar. Antes o aparelho
          // respondia "Reiniciando para atualizar" e reiniciava mesmo quando state.bin nao podia ser
@@ -1194,7 +1257,10 @@ void handleTelegramCommands(uint32_t now) {
       info.version = FIRMWARE_VERSION;
       info.bootCount = static_cast<unsigned long>(bootCount);
       info.bootReason = rebootReasonDescription(bootReasonCode);
-      info.uptimeMs = millis();
+      // Uptime MONOTONICO de 64 bits, o mesmo dos demais diagnosticos (achado F37): com millis() o /s
+      // passaria a mostrar um uptime "reiniciado" depois de 49,7 dias, contradizendo o heartbeat do
+      // ThingsBoard e o "Rodou ..." do aviso de boot.
+      info.uptimeMs = static_cast<uint32_t>(esp_timer_get_time() / 1000ULL);
 
       char ran[96];
       formatPreviousRun(ran, sizeof(ran));

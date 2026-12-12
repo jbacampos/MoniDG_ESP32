@@ -59,8 +59,12 @@ public:
 
    bool commandRebootRequested();
    // True once when the authorised user sent "/ota"; `force` reports the "/ota force" variant, which
-   // installs the published release even when it is equal to or older than the running one.
+   // ARMS a forced reinstall of the published release (equal or older) and only runs after the
+   // confirmation below, inside TELEGRAM_OTA_FORCE_CONFIRM_MS.
    bool commandOtaRequested(bool &force);
+   // True once when the authorised user sent "/ota force ok": the second step that confirms an armed
+   // "/ota force". The caller owns the armed flag and the deadline (RAM only, so a reboot disarms it).
+   bool commandOtaForceConfirmRequested();
    // True once when the authorised user sent "/help" or "/h". The reply is built and sent by the
    // caller (main.cpp), which owns the command list.
    bool commandHelpRequested();
@@ -130,6 +134,8 @@ private:
    // "/ota force": the same request with the version comparison bypassed (it installs the published
    // release even when that is equal to or older than the running one).
    bool otaForceRequested_ = false;
+   // "/ota force ok": second step that confirms the armed "/ota force" (see tg_commands.h).
+   bool otaForceConfirmRequested_ = false;
    bool helpRequested_ = false;
    bool statusRequested_ = false;
 

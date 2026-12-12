@@ -129,5 +129,6 @@ inline void buildHelpMessage(char *out, size_t outSize) {
             "<u>Administrativos:</u>\n"
             "/reboot - reinicia o dispositivo\n"
             "/ota - instala a versão publicada, se houver uma mais nova\n"
-            "/ota force - reinstala a versão publicada (mesmo igual ou anterior)");
+            "/ota force - reinstala a versão publicada (mesmo igual ou anterior)\n"
+            "/ota force ok - confirma o /ota force armado (prazo de 2 min)");
 }

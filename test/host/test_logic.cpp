@@ -1561,9 +1561,16 @@ void testTgCommandParsing() {
    EXPECT(classifyTgCommand("/ota force") == TgCommand::OtaForce);
    EXPECT(classifyTgCommand("/ota  force") == TgCommand::OtaForce);
 
+   // 1.8.0 (achado F37): /ota force em DOIS PASSOS - "force ok" confirma o pedido armado.
+   EXPECT(classifyTgCommand("/ota force ok") == TgCommand::OtaForceConfirm);
+   EXPECT(classifyTgCommand("/ota  force   ok") == TgCommand::OtaForceConfirm);
+
    // Qualquer outro argumento INVALIDA o comando (nada e' instalado por engano).
    EXPECT(classifyTgCommand("/ota now") == TgCommand::None);
    EXPECT(classifyTgCommand("/ota force now") == TgCommand::None);
+   EXPECT(classifyTgCommand("/ota ok") == TgCommand::None);
+   EXPECT(classifyTgCommand("/ota force okay") == TgCommand::None);
+   EXPECT(classifyTgCommand("/ota force ok now") == TgCommand::None);
    EXPECT(classifyTgCommand("/otaforce") == TgCommand::None);
    EXPECT(classifyTgCommand("/otaf") == TgCommand::None);
    EXPECT(classifyTgCommand("/help me") == TgCommand::None);
@@ -1581,6 +1588,25 @@ void testTgCommandParsing() {
    EXPECT(classifyTgCommand("/s@MonitoraBot") == TgCommand::None);
    EXPECT(classifyTgCommand("/ota@MonitoraBot force") == TgCommand::None);
    EXPECT(classifyTgCommand(nullptr) == TgCommand::None);
+}
+
+// ---------------------------------------------------------------------------------------------
+// /ota force em dois passos (achado F37): a confirmacao so' vale para um pedido ARMADO e dentro da
+// janela. O chamador consome o pedido sempre, portanto um "/ota force ok" solto nunca instala nada.
+// ---------------------------------------------------------------------------------------------
+void testOtaForceConfirmation() {
+   constexpr uint32_t window = 120000UL; // TELEGRAM_OTA_FORCE_CONFIRM_MS
+
+   EXPECT(!otaForceConfirmValid(false, 0, window));         // nada armado
+   EXPECT(!otaForceConfirmValid(false, 1000, window));      // nada armado, com tempo decorrido
+   EXPECT(otaForceConfirmValid(true, 0, window));           // confirmacao imediata
+   EXPECT(otaForceConfirmValid(true, 60000, window));       // no meio da janela
+   EXPECT(otaForceConfirmValid(true, window, window));      // limite, inclusive
+   EXPECT(!otaForceConfirmValid(true, window + 1, window)); // 1 ms depois: expirou
+
+   // Janela 0: apenas a confirmacao instantanea vale (e o pedido continua sendo de uso unico).
+   EXPECT(otaForceConfirmValid(true, 0, 0));
+   EXPECT(!otaForceConfirmValid(true, 1, 0));
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1697,6 +1723,7 @@ void testHelpMessage() {
    EXPECT(strstr(msg, "\n/reboot - ") != nullptr);
    EXPECT(strstr(msg, "\n/ota - ") != nullptr);
    EXPECT(strstr(msg, "\n/ota force - ") != nullptr);
+   EXPECT(strstr(msg, "\n/ota force ok - ") != nullptr);
 
    // The command written in the list is recognised with EXACTLY that text (no drift either way).
    EXPECT(classifyTgCommand("/help") == TgCommand::Help);
@@ -1704,6 +1731,7 @@ void testHelpMessage() {
    EXPECT(classifyTgCommand("/reboot") == TgCommand::Reboot);
    EXPECT(classifyTgCommand("/ota") == TgCommand::Ota);
    EXPECT(classifyTgCommand("/ota force") == TgCommand::OtaForce);
+   EXPECT(classifyTgCommand("/ota force ok") == TgCommand::OtaForceConfirm);
 
    // Nothing else is advertised.
    EXPECT(strstr(msg, "/status") == nullptr);
@@ -2092,6 +2120,7 @@ int main() {
    testStickerQueue();
    testStickerFlow();
    testTgCommandParsing();
+   testOtaForceConfirmation();
    testStatusMessage();
    testHelpMessage();
    testBootReason();

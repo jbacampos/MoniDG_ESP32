@@ -33,7 +33,6 @@ constexpr const char *ACTIVE_TB_ACCESS_TOKEN = selectCredential(TEST_MODE, TB_AC
 
 constexpr const char *ACTIVE_TELEGRAM_BOT_TOKEN = selectCredential(TEST_MODE, TELEGRAM_BOT_TOKEN_PROD, TELEGRAM_BOT_TOKEN_TEST);
 constexpr const char *ACTIVE_TELEGRAM_CHAT_ID = selectCredential(TEST_MODE, TELEGRAM_CHAT_ID_PROD, TELEGRAM_CHAT_ID_TEST);
-constexpr const char *ACTIVE_TELEGRAM_CHAT_ID2 = selectCredential(TEST_MODE, TELEGRAM_CHAT_ID2_PROD, TELEGRAM_CHAT_ID2_TEST);
 
 // Tag do ambiente ativo, persistido em ENV_TAG_FILE (Etapa 9) para que um store gravado sob o
 // outro ambiente nunca seja consumido aqui (ver env_tag.h).

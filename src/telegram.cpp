@@ -71,6 +71,11 @@ namespace {
    bool tgReqAnyByte = false;   // at least one response byte was received
    bool tgReqWriteOk = false;   // the request write completed normally
 
+   // O servidor declarou `Connection: close` na resposta em curso (achado F37). O cabecalho era apenas
+   // registrado; manter o socket como "reutilizavel" custava um NO_DATA_TIMEOUT de 8 s no pedido
+   // seguinte. A conexao e' descartada ao fim da resposta.
+   bool tgRespClose = false;
+
    uint32_t tgReuseAttempts = 0;  // reuse branch taken in ensureConnection()
    uint32_t tgReuseSuccess = 0;   // reused request whose response was framed
    uint32_t tgReuseStalls = 0;    // reused + write ok + zero bytes + NO_DATA_TIMEOUT
@@ -307,6 +312,11 @@ namespace {
 
       tgT3 = millis(); // headers complete
 
+      // Achado F37: a politica de conexao do servidor passa a ser APLICADA, nao so' registrada.
+      String connectionLower = connectionHeader;
+      connectionLower.toLowerCase();
+      tgRespClose = connectionLower.indexOf("close") >= 0;
+
       // Diagnostic-only: what the server declared about reusing the connection and
       // about the body framing ("-" means the header was absent).
       Serial.printf("[%lu] TG HDR: connection=\"%s\" content_length=%ld transfer_encoding=\"%s\"\n", static_cast<unsigned long>(millis()),
@@ -482,6 +492,7 @@ bool Telegram::begin(int32_t restoredUpdateOffset) {
    rebootRequested_ = false;
    otaRequested_ = false;
    otaForceRequested_ = false;
+   otaForceConfirmRequested_ = false;
    helpRequested_ = false;
    statusRequested_ = false;
    return true;
@@ -582,6 +593,7 @@ TgTransport Telegram::request(
    // Per-request instrumentation state.
    tgReqAnyByte = false;
    tgReqWriteOk = false;
+   tgRespClose = false;
 
    if (WiFi.status() != WL_CONNECTED) {
       dropTgConnection();
@@ -764,9 +776,10 @@ TgTransport Telegram::request(
    tgLastReqEndMs = millis();
    lastRequestMs_ = elapsedMs(httpStart);
 
-   // A connection opened for getUpdates() is not left behind for the
-   // next request; every other method keeps the persistent connection.
-   if (!allowReuse) {
+   // Uma conexao aberta para getUpdates() nao fica para o proximo pedido; os demais metodos mantem a
+   // conexao persistente - EXCETO quando o servidor declarou `Connection: close` (achado F37). Reusar um
+   // socket que o peer anunciou como fechado custava um NO_DATA_TIMEOUT de 8 s no pedido seguinte.
+   if (!allowReuse || tgRespClose) {
       dropTgConnection();
    }
 
@@ -1185,12 +1198,13 @@ bool Telegram::processUpdates(const String &response) {
       // the previous string comparisons used, so /reboot and /ota behave exactly as before.
       // Diagnostic-only: final classification for a message that came from the active chat.
       const TgCommand cmdClass = classifyTgCommand(command.c_str());
-      const char *cmdName = (cmdClass == TgCommand::Reboot)    ? "REBOOT"
-                            : (cmdClass == TgCommand::Ota)     ? "OTA"
-                            : (cmdClass == TgCommand::OtaForce) ? "OTA_FORCE"
-                            : (cmdClass == TgCommand::Status)  ? "STATUS"
-                            : (cmdClass == TgCommand::Help)    ? "HELP"
-                                                               : "NONE";
+      const char *cmdName = (cmdClass == TgCommand::Reboot)          ? "REBOOT"
+                            : (cmdClass == TgCommand::Ota)           ? "OTA"
+                            : (cmdClass == TgCommand::OtaForce)      ? "OTA_FORCE"
+                            : (cmdClass == TgCommand::OtaForceConfirm) ? "OTA_FORCE_CONFIRM"
+                            : (cmdClass == TgCommand::Status)        ? "STATUS"
+                            : (cmdClass == TgCommand::Help)          ? "HELP"
+                                                                     : "NONE";
       Serial.printf("[%lu] TG UPD ITEM chat=MATCH class=%s\n", static_cast<unsigned long>(millis()), cmdName);
 
       switch (cmdClass) {
@@ -1203,6 +1217,11 @@ bool Telegram::processUpdates(const String &response) {
          case TgCommand::OtaForce:
             otaRequested_ = true;
             otaForceRequested_ = true;
+            break;
+         case TgCommand::OtaForceConfirm:
+            // Segunda etapa do /ota force: NAO liga otaRequested_. Quem decide se o pedido armado pode
+            // ser executado (e dentro da janela) e' o chamador, que e' o dono do estado em RAM.
+            otaForceConfirmRequested_ = true;
             break;
          case TgCommand::Status:
             statusRequested_ = true;
@@ -1349,6 +1368,12 @@ bool Telegram::commandOtaRequested(bool &force) {
 
    otaRequested_ = false;
    otaForceRequested_ = false;
+   return result;
+}
+
+bool Telegram::commandOtaForceConfirmRequested() {
+   const bool result = otaForceConfirmRequested_;
+   otaForceConfirmRequested_ = false;
    return result;
 }
 
