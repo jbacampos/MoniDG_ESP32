@@ -1706,6 +1706,32 @@ void testStatusMessage() {
 }
 
 // ---------------------------------------------------------------------------------------------
+// Uptime do /s em SEGUNDOS (achado F37f): o formato tem de ser IDENTICO ao formatUptime(ms) copiado,
+// mas sem o limite de 49,7 dias do uint32 de milissegundos.
+// ---------------------------------------------------------------------------------------------
+void testStatusUptimeSeconds() {
+   char ms[32];
+   char sec[32];
+
+   // Mesmo resultado dos dois lados enquanto o valor em ms cabe em uint32 (ate' 49,7 dias).
+   const uint32_t samples[] = {0, 25, 42UL * 60UL + 25UL, 60UL * 60UL, 7UL * 3600UL + 42UL * 60UL + 25UL, 24UL * 60UL * 60UL,
+                               3UL * 86400UL + 7UL * 3600UL + 42UL * 60UL + 25UL};
+
+   for (size_t i = 0; i < sizeof(samples) / sizeof(samples[0]); ++i) {
+      formatUptime(samples[i] * 1000UL, ms, sizeof(ms));
+      formatUptimeSeconds(samples[i], sec, sizeof(sec));
+      EXPECT(strcmp(ms, sec) == 0);
+   }
+
+   // Alem do limite do ms de 32 bits: o valor continua correto (o formatUptime(ms) nao representa isso).
+   formatUptimeSeconds(60UL * 86400UL, sec, sizeof(sec));
+   EXPECT(strcmp(sec, "60d 0h 0m 0s") == 0);
+
+   formatUptimeSeconds(50UL * 86400UL + 3UL * 3600UL + 4UL * 60UL + 5UL, sec, sizeof(sec));
+   EXPECT(strcmp(sec, "50d 3h 4m 5s") == 0);
+}
+
+// ---------------------------------------------------------------------------------------------
 // 1.7.7: /help | /h. The reply has to list EVERY command the parser accepts (include/tg_commands.h),
 // in the MoniRes_ESP32 mould: bold title, underlined group titles and " - " before the description.
 // ---------------------------------------------------------------------------------------------
@@ -2122,6 +2148,7 @@ int main() {
    testTgCommandParsing();
    testOtaForceConfirmation();
    testStatusMessage();
+   testStatusUptimeSeconds();
    testHelpMessage();
    testBootReason();
    testAssetSelection();

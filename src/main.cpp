@@ -1266,10 +1266,11 @@ void handleTelegramCommands(uint32_t now) {
       info.version = FIRMWARE_VERSION;
       info.bootCount = static_cast<unsigned long>(bootCount);
       info.bootReason = rebootReasonDescription(bootReasonCode);
-      // Uptime MONOTONICO de 64 bits, o mesmo dos demais diagnosticos (achado F37): com millis() o /s
-      // passaria a mostrar um uptime "reiniciado" depois de 49,7 dias, contradizendo o heartbeat do
-      // ThingsBoard e o "Rodou ..." do aviso de boot.
-      info.uptimeMs = static_cast<uint32_t>(esp_timer_get_time() / 1000ULL);
+      // Uptime MONOTONICO em SEGUNDOS, do contador de 64 bits do ESP (achado F37f): com millis() - ou
+      // com o valor em ms que o formatUptime() da origem recebe - o /s passaria a mostrar um uptime
+      // "reiniciado" depois de 49,7 dias, contradizendo o heartbeat do ThingsBoard e o "Rodou ..." do
+      // aviso de boot.
+      info.uptimeSeconds = uptimeSeconds();
 
       char ran[96];
       formatPreviousRun(ran, sizeof(ran));

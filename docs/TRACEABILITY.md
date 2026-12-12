@@ -985,7 +985,7 @@ Delta desta rodada (detalhes em `docs/ETAPA13_CHECKLIST.md` secao 21 e riscos/de
 | `include/telegram.h`, `src/telegram.cpp` | flag de confirmacao do `/ota force`, politica `Connection: close` aplicada, comentario da ancora removido | F37e/F37g |
 | `src/main.cpp` | `/ota force` em dois passos + validacao de `OTA_ASSET_URL_MAX`, `printHistory()` limitado (`HISTORY_DIAG_MAX`/`HISTORY_DIAG_FULL_SCAN`) e sem a chamada no `onTimeSynced()`, uptime do `/s` pelo `esp_timer_get_time()`, log da troca de ambiente sem underflow, remocao de `FIRMWARE_STAGE` do banner | F37d/F37f/F37h/F37i |
 | `include/credentials.h`, `include/secrets.h.example` | remocao de `ACTIVE_TELEGRAM_CHAT_ID2`/`TELEGRAM_CHAT_ID2_*` | F37k |
-| `include/status_msg.h` | `/help` lista `/ota force ok` | F37e |
+| `include/status_msg.h` | `/help` lista `/ota force ok`; `formatUptimeSeconds()` e `StatusInfo::uptimeSeconds` para o uptime do `/s` sem o limite de 49,7 dias | F37e/F37f |
 | `test/host/test_logic.cpp` | `/ota force ok` e invalidos, `testOtaForceConfirmation()`, `/help` atualizado | F37e |
 | `tools/test_host.ps1` | **novo**: compila/executa o harness em `%TEMP%` com deteccao real de compilador de host | F37l |
 | `docs/PENDENCIAS_PRODUCAO.md` | **novo**: pre-voo de producao, riscos aceitos e pendencias de validacao | - |
