@@ -301,6 +301,8 @@ Com a captura aberta (`.\tools\captura_serial.ps1 -Seconds 900 -Out "$env:TEMP\c
 | Quer conferir o que mudou | `git status` / `git diff` |
 | Liberar a porta serial | fechar a janela da captura, ou `Stop-Process -Id <pid>` |
 | OTA de bancada ligado sem querer | `BENCH_OTA_URL` fica `""` no `include\config.h` (valor do repositorio) |
+| Modo de bancada sem efeito | `BENCH_FEATURES` fica `false` no `include\config.h`; sem o flag os atalhos de bancada (seed do relogio e `BENCH_OTA_URL`) sao compilados fora |
+
 
 ## Anexo C - Registro (preencher a mao)
 

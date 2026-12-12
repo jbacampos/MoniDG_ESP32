@@ -159,7 +159,8 @@ nenhuma delas altera as regras funcionais invariaveis deste projeto.
 - Seed de bancada (`BENCH_EPOCH_SEED_S` e `BENCH_EPOCH_SEED_DELAY_MS`, ambos **0 = desligado**): nao
   toca o `TimeSource`; apenas semeia o relogio do sistema para que `update()` percorra o caminho real,
   antes de o Wi-Fi da Etapa 8 existir. E evidencia de bancada (o banner avisa) e tem de ficar em 0 em
-  qualquer gravacao de campo.
+  qualquer gravacao de campo. Desde a 1.8.0 a semeacao so' existe com `BENCH_FEATURES = true`
+  (`include/config.h`); com `false` o compilador elimina o caminho.
 - Diagnostico permanente nesta etapa (nao e codigo de producao): `printClock()`, `printHistory()` com
   `kind`, `ts` publicado e checagem de ordem do arquivo inteiro, e a linha `ESTADO: alive/tg.timestamp`
   emitida na sincronizacao. O envio real (payload MQTT) continua na Etapa 9.
