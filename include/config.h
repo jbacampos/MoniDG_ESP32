@@ -44,6 +44,16 @@ constexpr char FIRMWARE_VERSION[] = "1.8.0";
 constexpr char DEVICE_ID[] = "DG-01";
 
 // -----------------------------------------------------------------------------
+// Instrumentacao de BANCADA (compilada fora da imagem de producao)
+//
+// As constantes de bancada (BENCH_EPOCH_SEED_S/BENCH_EPOCH_SEED_DELAY_MS e BENCH_OTA_URL) so' valem
+// quando este flag e' true. Com false (valor do repositorio) as condicoes que os consultam sao
+// dobradas em tempo de compilacao: a imagem de campo nao carrega o caminho que aceita `http://` no
+// OTA, nem a substituicao de CA para o host de bancada, nem a semeacao do relogio.
+// -----------------------------------------------------------------------------
+constexpr bool BENCH_FEATURES = false;
+
+// -----------------------------------------------------------------------------
 // Modo de teste - a UNICA chave de roteamento teste/producao
 //
 // Mudar SOMENTE este valor seleciona, num unico lugar, quais credenciais e destinos TODA

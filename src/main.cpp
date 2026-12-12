@@ -184,9 +184,10 @@ bool benchClockSeeded = false;
 // Bench diagnostic only. The production interval constant arrives with the telemetry stage.
 constexpr uint32_t STORAGE_DIAG_MS = 60000UL;
 
-// Cap on the records printed per history dump. The ordering check always covers the WHOLE file;
-// only the listing is capped, so a 512 KiB queue cannot flood the serial at boot.
+// Cap on the records SCANNED and printed per history dump: a 384 KiB queue cannot flood the serial,
+// and the per-record LittleFS open/seek/read/close stays bounded (one-off full scans are opt-in).
 constexpr uint32_t HISTORY_DIAG_MAX = 16;
+constexpr bool HISTORY_DIAG_FULL_SCAN = false;
 
 // -----------------------------------------------------------------------------
 // Banner de boot (identificacao da imagem em execucao)
@@ -282,7 +283,7 @@ void printBootBanner() {
    Serial.printf("REDE  : STA | ambiente=%s | ssid=\"%s\" | credencial=%s\n", TEST_MODE ? "TESTE" : "PRODUCAO", ACTIVE_WIFI_SSID,
                  wifiCredentialsPending() ? "PENDENTE" : "ok");
 
-   if (BENCH_EPOCH_SEED_S > 0) {
+   if (BENCH_FEATURES && BENCH_EPOCH_SEED_S > 0) {
       // Loud on purpose: a seeded clock is bench evidence and must never be read as a real NTP sync.
       Serial.printf("BENCH : relogio semeado em epoch=%u (BENCH_EPOCH_SEED_S) - NAO e sincronizacao NTP\n",
                     static_cast<unsigned>(BENCH_EPOCH_SEED_S));
@@ -415,6 +416,13 @@ void printClock(const char *tag) {
 // Dumps the history with the instant that will be published for each record and verifies that the
 // absolute instants never go backwards. A LostSession/SessionMillis record cannot be ordered
 // against an epoch, so it is reported as such instead of being forced into an epoch.
+//
+// VARREDURA LIMITADA (rodada final, achado F37): a checagem de ordem percorria o arquivo INTEIRO com
+// um open/seek/read/close do LittleFS por registro - ate' ~24,5 mil operacoes no pior caso (fila de
+// 384 KiB), no boot e de novo no loop em onTimeSynced(), exatamente quando ThingsBoard e Telegram
+// precisam do heap e do tempo. Agora a varredura cobre HISTORY_DIAG_MAX registros (o resumo com
+// total/head/gaps continua sempre) e o log diz que ela foi limitada. HISTORY_DIAG_FULL_SCAN reativa o
+// comportamento antigo para uma investigacao pontual de bancada.
 void printHistory(const char *tag) {
    if (!fsMounted) {
       Serial.printf("[%lu] %s: historico indisponivel (LittleFS nao montado)\n", static_cast<unsigned long>(millis()), tag);
@@ -422,12 +430,14 @@ void printHistory(const char *tag) {
    }
 
    const uint32_t total = tbQueue.count();
+   const uint32_t scanLimit = HISTORY_DIAG_FULL_SCAN ? total : (total < HISTORY_DIAG_MAX ? total : HISTORY_DIAG_MAX);
+
    uint32_t printed = 0;
    uint32_t outOfOrder = 0;
    unsigned long long lastMs = 0;
    bool haveLast = false;
 
-   for (uint32_t index = 0; index < total; ++index) {
+   for (uint32_t index = 0; index < scanLimit; ++index) {
       PendingRecord record;
 
       if (!tbQueue.readAt(index, record)) {
@@ -449,10 +459,6 @@ void printHistory(const char *tag) {
          }
       }
 
-      if (printed >= HISTORY_DIAG_MAX) {
-         continue;
-      }
-
       char instant[40];
 
       if (isEpoch) {
@@ -469,9 +475,9 @@ void printHistory(const char *tag) {
       ++printed;
    }
 
-   Serial.printf("[%lu] %s: hist total=%u | head=%u | impressos=%u | fora-de-ordem=%u\n", static_cast<unsigned long>(millis()), tag,
+   Serial.printf("[%lu] %s: hist total=%u | head=%u | lidos=%u | fora-de-ordem=%u%s\n", static_cast<unsigned long>(millis()), tag,
                  static_cast<unsigned>(total), static_cast<unsigned>(persisted.tbLogHead), static_cast<unsigned>(printed),
-                 static_cast<unsigned>(outOfOrder));
+                 static_cast<unsigned>(outOfOrder), (scanLimit < total) ? " (varredura limitada)" : "");
 }
 
 
@@ -558,7 +564,10 @@ void onTimeSynced(const char *source) {
                  static_cast<unsigned>(persisted.alive.timestamp.subsecond), tsKindText(persisted.tgTimestamp.kind),
                  static_cast<unsigned>(persisted.tgTimestamp.value), static_cast<unsigned>(persisted.tgTimestamp.subsecond));
 
-   printHistory("pos-sincronizacao");
+   // O dump do historico NAO roda mais aqui (achado F37): onTimeSynced() e' chamado do loop(), e a
+   // varredura do pending.bin bloqueava a aquisicao (e o proprio ThingsBoard) justamente quando a
+   // referencia de relogio acabou de existir. O dump continua no boot (printHistory("boot")), agora com
+   // varredura limitada.
 }
 
 // Appends one record to the ThingsBoard history (pending.bin). The record is always written BEFORE
@@ -1979,9 +1988,10 @@ void serviceStickerMaint() {
 // before the attempt, so a failure (network, GitHub, download, image) can never turn into a reboot
 // cycle: the next boot simply starts normally.
 void runPendingOtaIfRequested() {
-   // Bench mode: a non-empty BENCH_OTA_URL IS the request (empty in the field). It attempts once per
-   // boot, so the image swap can be demonstrated without a published release and without a /ota command.
-   const bool bench = strlen(BENCH_OTA_URL) > 0;
+   // Bench mode: a non-empty BENCH_OTA_URL IS the request (empty in the field, and ignored unless
+   // BENCH_FEATURES is enabled). It attempts once per boot, so the image swap can be demonstrated
+   // without a published release and without a /ota command.
+   const bool bench = BENCH_FEATURES && strlen(BENCH_OTA_URL) > 0;
 
    if (!persisted.otaRequested && !bench) {
       return;
@@ -2209,10 +2219,10 @@ void loop() {
       }
    }
 
-   // Bench-only (BENCH_EPOCH_SEED_* in config.h): seeds the system clock after the configured delay
-   // so the interval WITHOUT a reference - the real field condition until Wi-Fi exists - can be
-   // reproduced on the bench, including the events recorded inside it.
-   if (BENCH_EPOCH_SEED_S > 0 && !benchClockSeeded && static_cast<int32_t>(now - benchClockDeadline) >= 0) {
+   // Bench-only (BENCH_EPOCH_SEED_* em config.h, atras de BENCH_FEATURES): semeia o relogio do sistema
+   // depois do atraso configurado para reproduzir na bancada o intervalo SEM referencia - a condicao real
+   // de campo ate' o Wi-Fi existir -, inclusive os eventos registrados nele.
+   if (BENCH_FEATURES && BENCH_EPOCH_SEED_S > 0 && !benchClockSeeded && static_cast<int32_t>(now - benchClockDeadline) >= 0) {
       benchClockSeeded = true;
       seedBenchClock();
    }
@@ -2220,7 +2230,7 @@ void loop() {
    // Etapa 7: non-blocking (update() only reads time()) and it returns true exactly once per
    // session, on the first instant a reference clock exists.
    if (timeSource.update()) {
-      onTimeSynced(BENCH_EPOCH_SEED_S > 0 ? "semeacao de bancada" : "NTP");
+      onTimeSynced((BENCH_FEATURES && BENCH_EPOCH_SEED_S > 0) ? "semeacao de bancada" : "NTP");
    }
 
    if (static_cast<uint32_t>(now - lastSample) >= INPUT_SAMPLE_MS) {

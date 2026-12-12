@@ -21,8 +21,14 @@ namespace {
 // enough per call to avoid a syscall per byte.
 uint8_t otaBuffer[1024];
 
-// The bench path is the ONLY place plain HTTP is accepted (BENCH_OTA_URL, empty in the field).
+// The bench path is the ONLY place plain HTTP is accepted (BENCH_OTA_URL, empty in the field). It is
+// compiled out with BENCH_FEATURES = false (include/config.h), so a field image has no code path that
+// accepts `http://` for the OTA.
 bool isPlainHttp(const char *url) {
+   if (!BENCH_FEATURES) {
+      return false;
+   }
+
    return url != nullptr && strncmp(url, "http://", 7) == 0;
 }
 
@@ -110,8 +116,9 @@ Ota::VersionStatus Ota::checkVersion(String &remoteVersion, String &assetUrl, bo
    assetUrl = "";
 
    // Bench mode: no GitHub round-trip. The URL given in config.h is used as-is and always counts as
-   // "newer" so the install path can be exercised end to end without publishing a release.
-   if (strlen(BENCH_OTA_URL) > 0) {
+   // "newer" so the install path can be exercised end to end without publishing a release. Ignored
+   // unless BENCH_FEATURES is enabled.
+   if (BENCH_FEATURES && strlen(BENCH_OTA_URL) > 0) {
       remoteVersion = "(bancada)";
       assetUrl = BENCH_OTA_URL;
       Serial.printf("[%lu] OTA: modo bancada - URL %s (sem consulta ao GitHub)\n", static_cast<unsigned long>(millis()), BENCH_OTA_URL);
@@ -308,7 +315,8 @@ bool Ota::run(const char *url) {
          // A imagem de bancada pode estar no endpoint de arquivos do Telegram (alcancavel quando o
          // roteador bloqueia trafego entre clientes da LAN); essa cadeia termina na raiz GoDaddy, e nao no
          // bundle do GitHub. Em campo a URL e' sempre um asset do GitHub e GITHUB_OTA_CA se aplica.
-         const bool telegramHost = requestUrl.indexOf("api.telegram.org") >= 0;
+         // (Somente bancada: compilado fora com BENCH_FEATURES = false.)
+         const bool telegramHost = BENCH_FEATURES && requestUrl.indexOf("api.telegram.org") >= 0;
 
          secureClient.setCACert(telegramHost ? TELEGRAM_CA : GITHUB_OTA_CA);
          secureClient.setHandshakeTimeout(OTA_HTTP_TIMEOUT_MS / 1000UL); // ESP32: segundos
