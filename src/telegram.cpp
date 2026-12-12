@@ -717,18 +717,31 @@ TgTransport Telegram::request(
    // Diagnostic-only: the TLS error is read here, before any dropTgConnection() below destroys the
    // client that holds it. Platform delta: the ESP8266 BearSSL accessor is getLastSSLError(); the ESP32
    // core exposes lastError() with the same meaning.
+   //
+   // ATENCAO (12/12/2026): o `lastError()` do core devolve o retorno de `start_ssl_client()`, que em
+   // conexao BEM-SUCEDIDA e' o DESCRITOR do socket (48/49 nesta placa) e em falha e' um codigo mbedTLS
+   // negativo. Imprimir o descritor como `ssl_code=48` fazia parecer erro de TLS em toda requisicao OK;
+   // agora so' o valor negativo (erro de verdade) aparece como numero.
    char sslErr[160] = {0};
    const int sslCode = tgClient->lastError(sslErr, sizeof(sslErr));
 
+   char sslField[24];
+
+   if (sslCode < 0) {
+      snprintf(sslField, sizeof(sslField), "ssl_code=%d", sslCode);
+   } else {
+      snprintf(sslField, sizeof(sslField), "ssl_code=ok");
+   }
+
    Serial.printf("[%lu] TG HTTP: %s write_ret=%u first_byte=%s status_line=%s headers=%s body=%s since_t0=%lums timeout=%lums duracao=%lums "
-                 "avail=%d connected=%d ssl_code=%d rssi=%d result=%s transporte=%s\n",
+                 "avail=%d connected=%d %s rssi=%d result=%s transporte=%s\n",
                  static_cast<unsigned long>(millis()), method.c_str(), static_cast<unsigned>(written), phFirst, phStatus, phHeaders, phBody,
                  static_cast<unsigned long>(tReadDone - tgT0), static_cast<unsigned long>(TELEGRAM_RESPONSE_TIMEOUT_MS),
-                 static_cast<unsigned long>(elapsedMs(httpStart)), tgClient->available(), tgClient->connected() ? 1 : 0, sslCode, WiFi.RSSI(),
+                 static_cast<unsigned long>(elapsedMs(httpStart)), tgClient->available(), tgClient->connected() ? 1 : 0, sslField, WiFi.RSSI(),
                  framed ? "OK" : (tgReqAnyByte ? "PARTIAL_TIMEOUT" : "NO_DATA_TIMEOUT"), tgTransportName(verdict));
 
    if (!framed) {
-      Serial.printf("[%lu] TG DIAG: %s read_fail ssl_code=%d ssl=%s\n", static_cast<unsigned long>(millis()), method.c_str(), sslCode, sslErr);
+      Serial.printf("[%lu] TG DIAG: %s read_fail %s ssl=%s\n", static_cast<unsigned long>(millis()), method.c_str(), sslField, sslErr);
 
       // stall = reused connection + normal write + zero response bytes
       // + NO_DATA_TIMEOUT. Failures on a new connection, or failures that received

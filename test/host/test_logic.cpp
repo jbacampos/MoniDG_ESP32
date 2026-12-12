@@ -1677,14 +1677,12 @@ void testStatusMessage() {
    info.version = "1.6.0";
    info.bootCount = 43;
    info.bootReason = "Energização";
-   info.previousRun = "1h 25m, heap 189k (min 114k), RSSI -79";
    info.uptimeMs = uptime;
    info.wifiUp = true;
    info.ip = "192.168.68.61";
    info.rssi = -64;
    info.freeHeap = 234352;
    info.minFreeHeap = 227656;
-   info.clockText = "13:30";
 
    char msg[768];
    buildStatusMessage(s, info, msg, sizeof(msg));
@@ -1692,10 +1690,13 @@ void testStatusMessage() {
    EXPECT(strstr(msg, "MoniDG DG-01 | boot #43") != nullptr);
    EXPECT(strstr(msg, "\nFirmware: 1.6.0") != nullptr);
    EXPECT(strstr(msg, "\nMotivo: Energização") != nullptr);
-   EXPECT(strstr(msg, "\nRodou antes: 1h 25m, heap 189k (min 114k), RSSI -79") != nullptr);
    EXPECT(strstr(msg, "\nUptime: 3d 7h 42m 25s") != nullptr);
    EXPECT(strstr(msg, "\nRede: 192.168.68.61 (-64 dBm)") != nullptr);
    EXPECT(strstr(msg, "\nHeap: 228k livre, min 222k") != nullptr);
+   // Pedido de produto (12/12/2026): "Rodou antes:" e "Hora:" sairam do /s (e do aviso de boot).
+   EXPECT(strstr(msg, "Rodou antes") == nullptr);
+   EXPECT(strstr(msg, "\nHora:") == nullptr);
+   EXPECT(strstr(msg, "sem NTP") == nullptr);
    EXPECT(strstr(msg, "\nHora: 13:30") != nullptr);
    EXPECT(strstr(msg, "\nEnergia: \xF0\x9F\x9F\xA2 \xF0\x9F\x94\xB5 \xE2\x9A\xAA \xE2\x9A\xAA") != nullptr);
    // A listagem "Estado: rede=.. alim=.." saiu (repetia a linha Energia); o que ficou foi a duracao do

@@ -1012,5 +1012,15 @@ Delta desta rodada (detalhes em `docs/ETAPA13_CHECKLIST.md` secao 21 e riscos/de
 |---|---|---|
 | `src/main.cpp` | `sendCommandReply()` (usado por `/s` e `/help`) guarda a resposta num slot de RAM quando o envio falha de forma transitoria; `servicePendingReply()` reenvia no loop, antes da faixa, com o mesmo gate de backoff; log `TG POLL: adiado (fase/notificando/retry)` a cada 15 s | o comando ja' tinha sido consumido e a resposta nao era retentada (risco aceito); o poll adiado nao deixava rastro |
 
+### Mensagens enxutas (12/12/2026)
+
+| Arquivo | Delta | Motivo |
+|---|---|---|
+| `include/status_msg.h` | `StatusInfo::previousRun`/`clockText` removidos; `buildStatusMessage()` sem `Rodou antes` e `Hora` | pedido de produto: as duas linhas saiam sempre como `0h 00m / RSSI 0` e `sem NTP` |
+| `src/main.cpp` | `formatPreviousRun()` removido; `buildBootText()` (modo teste) sem `Rodou:`/`Hora:`; `/s` sem os dois campos | pedido de produto |
+| `src/telegram.cpp` | `ssl_code` so' imprime valor NEGATIVO (erro mTLS); sucesso sai `ssl_code=ok` | o core guarda o descritor do socket em `lastError()` (48/49), o que parecia erro de TLS |
+| `test/host/test_logic.cpp` | `testStatusMessage` confere a AUSENCIA das duas linhas | cobertura |
+
+
 
 

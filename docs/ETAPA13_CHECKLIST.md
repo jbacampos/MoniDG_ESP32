@@ -362,9 +362,9 @@ o `/s`; (d) `/help | /h` nos mesmos moldes do `MoniRes_ESP32`.
 | Parser | `include/tg_commands.h` (puro) separa TOKEN e argumentos como o `parseTgCommand()` do MoniRes: `/ota` aceita **só** `force` (`TgCommand::OtaForce`), qualquer outro argumento invalida o comando; `/help` e `/h` entram como `TgCommand::Help`; `@bot` continua recusado (mesma regra da origem). O comando é classificado **uma vez** por mensagem (`cmdClass`) em vez de três |
 | `/ota force` | `Ota::checkVersion(remote, url, force)` passa o flag para `ota_version::shouldInstall(tag, instalada, force)` (já existente e testado): tag válida é aceita mesmo igual/anterior; rascunho, pré-lançamento e tag malformada seguem recusados. **Nada muda no layout persistido** - o flag só decide a checagem; depois do pedido gravado o download é o mesmo |
 | Respostas do `/ota force` | aceito: `Reinstalando a versão publicada: X (instalada: Y). Reiniciando para atualizar.`; tag inválida: `Forçado, mas a versão publicada (X) não é uma versão válida. Nada foi instalado.`; sem rede: a mensagem de sempre |
-| Aviso de boot | `buildBootMessage()` (main.cpp) escolhe pelo `TEST_MODE`: **produção** = `MoniDG reiniciado` / `Motivo: ...` / `Firmware: ...`; **teste** = o banner completo de bancada (dev + boot #, motivo, "Rodou", rede, heap, hora, 4 estados). A nota de falha de OTA aparece nos dois (evento operacional) |
-| `/s` ampliado | `StatusInfo` (novo, em `include/status_msg.h`) + `buildStatusMessage()`: `MoniDG DG-01 \| boot #43`, `Firmware`, `Motivo`, `Rodou antes`, `Uptime`, `Rede` (ou `sem conexao`), `Heap`, `Hora` (ou `sem NTP (sincroniza depois)`), `Energia` (4 glifos) e, desde a secao 22, `Estado inalterado por <duracao>` (ou `duração desconhecida`). Tudo vem da MESMA fonte do monitoramento e do registro de boot em NVS; o `/s` em si nao persiste nada |
-| `Rodou antes` | `formatPreviousRun()` (main.cpp) é a fonte única da linha, usada pelo aviso (modo teste) e pelo `/s`, então os dois nunca divergem |
+| Aviso de boot | `buildBootMessage()` (main.cpp) escolhe pelo `TEST_MODE`: **produção** = `MoniDG reiniciado` / `Motivo: ...` / `Firmware: ...`; **teste** = o banner de bancada (dev + boot #, motivo, rede, heap, faixa). A nota de falha de OTA aparece nos dois (evento operacional). **Desde a secao 24 nao ha mais `Rodou:` nem `Hora:`** |
+| `/s` ampliado | `StatusInfo` (novo, em `include/status_msg.h`) + `buildStatusMessage()`: `MoniDG DG-01 \| boot #43`, `Firmware`, `Motivo`, `Uptime`, `Rede` (ou `sem conexao`), `Heap`, `Energia` (4 glifos) e, desde a secao 22, `Estado inalterado por <duracao>` (ou `duração desconhecida`). **A secao 24 removeu `Rodou antes` e `Hora`** |
+| ~~`Rodou antes`~~ | **Removida na secao 24**: `formatPreviousRun()` deixou de existir; o dado continua no Serial (`BOOT: registro #N \| execucao anterior: ...`) |
 | `/help` | `buildHelpMessage()` em `include/status_msg.h` (puro), no molde do MoniRes: `<b>Comandos disponíveis</b>`, blocos `<u>Operacionais:</u>` / `<u>Administrativos:</u>` e ` - ` antes da descrição. Enviado em silêncio, como o `/s` |
 | Harness | `testTgCommandParsing()` 10 -> 23 verificações, `testStatusMessage()` 22 -> 30 e `testHelpMessage()` (novo, 15) - **829 verificações, 0 falhas**. O teste do `/help` confere que a lista publicada e o parser aceitam **exatamente** os mesmos comandos |
 | Build | `SUCCESS`, 0 warnings, Flash 1.064.109 B (67,7%), RAM 51.208 B (15,6%); `dist/MoniDG.bin` = **1.070.688 B** (MD5 `047f9dde...`) |
@@ -835,6 +835,25 @@ Duas causas possiveis para o `/s` ficar sem resposta, com o que foi feito em cad
 Na proxima ocorrencia, capturar a serial (`tools\captura_serial.cmd -Seconds 120`, que detecta a porta
 automaticamente) e procurar
 `TG UPD ITEM ... class=STATUS`, `Comando /s recebido`, `TG POLL: adiado` e `TG: status /s resultado=...`.
+
+## 24. Mensagens do boot e do /s enxutas (12/12/2026)
+
+Pedido de produto depois do ensaio de 12/12 (captura `cap_diag`). Duas linhas saíram do **aviso de boot
+(modo teste)** e do **`/s`**:
+
+| Linha removida | Por que era inútil |
+|---|---|
+| `Rodou antes: 0h 00m, heap 229k (min 229k), RSSI 0` | o checkpoint de boot zera uptime/RSSI em **todo** boot (`boot_record::begin()`), então depois de qualquer reinício a linha sempre mostrava `0h 00m ... RSSI 0`. O detalhe real da execução anterior continua no Serial (`BOOT: registro #N \| execucao anterior: ...`) |
+| `Hora: sem NTP (sincroniza depois)` | o aviso de boot sai ~2 s depois de ligar, ou seja, **sempre** antes do primeiro NTP; e no `/s` o que o operador precisa é a duração do estado (seção 22) |
+
+| Item | Valor |
+|---|---|
+| `/s` agora | `MoniDG ... \| boot #`, `Firmware`, `Motivo`, `Uptime`, `Rede`, `Heap`, `Energia` e `Estado inalterado por ...` |
+| Aviso de boot (teste) | `MoniDG reiniciado (dev ..., boot #)`, `Firmware`, `Motivo`, `Rede`, `Heap` + faixa no fim. Produção continua com as três linhas |
+| Código | `StatusInfo::previousRun`/`clockText` e `formatPreviousRun()` removidos; `buildBootText()` e `buildStatusMessage()` sem as linhas |
+| Diagnóstico | `ssl_code` deixou de imprimir o descritor do socket (48/49) como se fosse erro de TLS: só valor **negativo** (erro mTLS de verdade) sai como número; sucesso sai `ssl_code=ok` |
+| Harness | `testStatusMessage` confere a AUSÊNCIA das duas linhas |
+
 
 
 

@@ -90,7 +90,6 @@ struct StatusInfo {
    const char *version = "";       // FIRMWARE_VERSION (passed in)
    unsigned long bootCount = 0;    // NVS boot counter (boot #N)
    const char *bootReason = "";    // rebootReasonDescription(bootReasonCode)
-   const char *previousRun = "";   // "1h 25m, heap 189k (min 114k), RSSI -79" or "primeira execucao registrada"
    uint32_t uptimeMs = 0;          // millis() of THIS session (legado; usado so' quando uptimeSeconds == 0)
    // Uptime em SEGUNDOS do contador monotonico de 64 bits (esp_timer_get_time). Preferido quando > 0:
    // e' o que nao volta aos 49,7 dias como o uint32 de milissegundos (achado F37f).
@@ -100,20 +99,20 @@ struct StatusInfo {
    int rssi = 0;                   // dBm when wifiUp
    uint32_t freeHeap = 0;          // ESP.getFreeHeap()
    uint32_t minFreeHeap = 0;       // ESP.getMinFreeHeap()
-   const char *clockText = "";     // "09/12/2026 13:30" or "sem NTP (sincroniza depois)"
    // Ha' quanto tempo o estado composto esta' inalterado ("1d 2h 5m 7s"), ja' formatado pelo chamador
    // com a MESMA regra do "Duração:" do RETORNO (event_duration.h). Vazio = duracao desconhecida
    // (carimbos nao comparaveis); a linha entao diz isso em vez de inventar um valor.
    const char *stateSinceText = "";
 };
 
-// Builds the whole "/s" reply into `out`: identification (device, boot counter), the boot
-// diagnostics that used to travel in the Telegram boot notice (reason, previous run, network, heap,
-// clock) and the four energy indicators both as glyphs and as the numeric flags the ThingsBoard
-// payload uses. Everything here is a READ-ONLY report: nothing is persisted.
+// Builds the whole "/s" reply into `out`: identification (device, boot counter), boot reason, uptime,
+// network, heap, the four energy indicators and the state duration. Everything here is a READ-ONLY
+// report: nothing is persisted.
 //
-// The production boot notice was cut down to three lines (device, reason, version); the rest of that
-// information lives HERE, on demand, instead of on every reboot.
+// 12/12/2026 (pedido de produto): as linhas "Rodou antes:" e "Hora:" sairam daqui e do aviso de boot -
+// a primeira mostrava "0h 00m / RSSI 0" em todo boot (o checkpoint zera em cada boot) e a segunda dizia
+// "sem NTP (sincroniza depois)" justamente quando era lida (o aviso sai ~2 s depois de ligar). O uptime e
+// o estado atual continuam dando o que o operador precisa.
 inline void buildStatusMessage(const PowerState &s, const StatusInfo &info, char *out, size_t outSize) {
    char uptime[32];
 
@@ -151,15 +150,13 @@ inline void buildStatusMessage(const PowerState &s, const StatusInfo &info, char
             "MoniDG %s | boot #%lu\n"
             "Firmware: %s\n"
             "Motivo: %s\n"
-            "Rodou antes: %s\n"
             "Uptime: %s\n"
             "Rede: %s\n"
             "Heap: %uk livre, min %uk\n"
-            "Hora: %s\n"
             "Energia: %s\n"
             "%s",
-            info.deviceId, info.bootCount, info.version, info.bootReason, info.previousRun, uptime, network,
-            static_cast<unsigned>(info.freeHeap / 1024U), static_cast<unsigned>(info.minFreeHeap / 1024U), info.clockText, energy, stateLine);
+            info.deviceId, info.bootCount, info.version, info.bootReason, uptime, network,
+            static_cast<unsigned>(info.freeHeap / 1024U), static_cast<unsigned>(info.minFreeHeap / 1024U), energy, stateLine);
 }
 
 // Builds the "/help | /h" reply, in the same mould as the MoniRes_ESP32 one: bold title, one block

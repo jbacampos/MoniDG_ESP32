@@ -272,21 +272,19 @@ Firmware: 2.0.0
 🟢 🔵 ⚪ ⚪
 ```
 
-**Teste** (`TEST_MODE = true`) — o banner completo de bancada:
+**Teste** (`TEST_MODE = true`) — o banner de bancada:
 
 ```text
 MoniDG reiniciado (dev DG-01, boot #43)
 Firmware: 2.0.0
 Motivo: Energização
-Rodou: 1h 25m, heap 189k (min 114k), RSSI -79
 Rede: 192.168.68.61 (-64 dBm)
 Heap: 229k livre, min 222k
-Hora: sem NTP (sincroniza depois)
 🟢 🔵 ⚪ ⚪
 ```
 
-- O que saiu do aviso de produção **não se perdeu**: está no **`/s`**, sob demanda (motivo, execução
-  anterior, rede, heap, hora e os quatro estados), em vez de em toda reinicialização.
+- O que saiu do aviso de produção **não se perdeu**: está no **`/s`**, sob demanda (motivo, uptime,
+  rede, heap, estado atual), em vez de em toda reinicialização.
 - A última linha é a faixa de estado (os quatro LEDs), composta no instante do envio: o aviso é a
   primeira faixa da sessão. Cada transição seguinte publica **outra** mensagem com a faixa e notifica o
   grupo (uma edição não notifica); as faixas antigas ficam no chat como histórico.

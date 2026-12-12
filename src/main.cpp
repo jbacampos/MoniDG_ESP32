@@ -115,10 +115,6 @@ bool telegramRetryWaiting();
 void telegramRetrySchedule(const char *label);
 void telegramRetryClear();
 
-// "Rodou ..." of the PREVIOUS run (uptime/heap/RSSI at its last NVS checkpoint, MoniRes pattern).
-// Defined below; shared by the boot notice (test mode) and the /s reply, so the two never disagree.
-void formatPreviousRun(char *out, size_t outSize);
-
 // Telegram retry gate shared by the boot notice and (later, Etapa 11) the visual line. A failed send
 // must not be repeated on every loop pass: each attempt is a TLS round-trip and a group chat accepts
 // only 20 messages per minute, so a burst only adds 429 (message flood) to the original problem.
@@ -1381,10 +1377,6 @@ void handleTelegramCommands(uint32_t now) {
       // aviso de boot.
       info.uptimeSeconds = uptimeSeconds();
 
-      char ran[96];
-      formatPreviousRun(ran, sizeof(ran));
-      info.previousRun = ran;
-
       info.wifiUp = wifi.connected();
       const String ip = info.wifiUp ? wifi.localIp() : String();
       info.ip = ip.c_str();
@@ -1392,17 +1384,6 @@ void handleTelegramCommands(uint32_t now) {
 
       info.freeHeap = ESP.getFreeHeap();
       info.minFreeHeap = ESP.getMinFreeHeap();
-
-      char stamp[40];
-
-      if (timeSource.synced()) {
-         TimeSource::formatBrasilia(timeSource.now().value, stamp, sizeof(stamp));
-         info.clockText = stamp;
-      } else {
-         // Mesma honestidade do aviso de boot: sem referencia de relogio a linha diz isso em vez de
-         // imprimir um instante inventado.
-         info.clockText = "sem NTP (sincroniza depois)";
-      }
 
       // Ha' quanto tempo o estado composto esta' inalterado (a ultima transicao CONFIRMADA). A duracao so'
       // e' publicada quando os dois carimbos sao comparaveis (Epoch com Epoch, ou SessionMillis do mesmo
@@ -1564,20 +1545,6 @@ void discardLegacyBandDeletion() {
 }
 
 
-// "Rodou ..." of the previous run: the uptime/heap/RSSI it reported at its last NVS checkpoint
-// (MoniRes pattern). Without a previous record the text says so instead of lying.
-void formatPreviousRun(char *out, size_t outSize) {
-   if (lastRun.valid) {
-      const uint32_t totalMin = lastRun.uptimeS / 60UL;
-      snprintf(out, outSize, "%luh %02lum, heap %uk (min %uk), RSSI %d", static_cast<unsigned long>(totalMin / 60UL),
-               static_cast<unsigned long>(totalMin % 60UL), static_cast<unsigned>(lastRun.freeHeap / 1024U),
-               static_cast<unsigned>(lastRun.minFreeHeap / 1024U), static_cast<int>(lastRun.rssi));
-      return;
-   }
-
-   snprintf(out, outSize, "primeira execucao registrada");
-}
-
 // Boot notice text (Telegram), different per environment (1.7.7):
 //
 //   PRODUCAO (TEST_MODE false) - o minimo que identifica o evento, tres linhas:
@@ -1585,8 +1552,10 @@ void formatPreviousRun(char *out, size_t outSize) {
 //       Motivo: Energização
 //       Firmware: <versao instalada>
 //
-//   TESTE (TEST_MODE true) - o banner completo de bancada: dispositivo/contador de boots, motivo,
-//   execucao anterior, rede (IP/RSSI), heap, hora e os quatro estados, como antes.
+//   TESTE (TEST_MODE true) - o banner de bancada: dispositivo/contador de boots, motivo, rede (IP/RSSI)
+//   e heap. Desde 12/12/2026 NAO traz mais "Rodou:" nem "Hora:" (pedido de produto: a primeira mostrava
+//   "0h 00m / RSSI 0" em todo boot e a segunda saia "sem NTP (sincroniza depois)"). O estado vai na faixa
+//   no fim do aviso.
 //
 // O restante do banner nao se perdeu: ele vive no /s, sob demanda, em vez de em toda reinicializacao.
 // A nota de FALHA de OTA aparece nos dois modos - e' um evento operacional (o operador pediu /ota e a
@@ -1610,29 +1579,14 @@ String buildBootText() {
       return String(line);
    }
 
-   char when[40];
-
-   if (timeSource.synced()) {
-      char stamp[24];
-      TimeSource::formatBrasilia(timeSource.now().value, stamp, sizeof(stamp));
-      snprintf(when, sizeof(when), "%s", stamp);
-   } else {
-      // The notice is sent as soon as Telegram answers (~2 s after boot), usually BEFORE the first NTP
-      // sync. Saying so is better than printing a placeholder that looks like a bug.
-      snprintf(when, sizeof(when), "sem NTP (sincroniza depois)");
-   }
-
-   char ran[96];
-   formatPreviousRun(ran, sizeof(ran));
-
-   // A linha final NAO e' mais "Estado: rede=.. alim=.. offgrid=.. gerador=.." (achado F36): a faixa dos LEDs
-   // publicada no fim do aviso diz o mesmo, sem rotulo e sem texto. Vale nos dois modos.
+   // Aviso de bancada sem as linhas "Rodou:" e "Hora:" (pedido de produto, 12/12/2026): a primeira
+   // mostrava "0h 00m / RSSI 0" em todo boot e a segunda saia "sem NTP (sincroniza depois)" porque o
+   // aviso e' enviado ~2 s depois de ligar. O detalhe da execucao anterior continua no Serial
+   // (`BOOT: registro #N | execucao anterior: ...`) e o estado vai na faixa no fim.
    snprintf(line, sizeof(line),
-            "MoniDG reiniciado (dev %s, boot #%lu)\nFirmware: %s\nMotivo: %s\nRodou: %s\nRede: %s (%d dBm)\nHeap: %uk livre, min %uk\n"
-            "Hora: %s%s",
-            DEVICE_ID, static_cast<unsigned long>(bootCount), FIRMWARE_VERSION, reason, ran, wifi.localIp().c_str(),
-            static_cast<int>(wifi.rssi()), static_cast<unsigned>(ESP.getFreeHeap() / 1024U), static_cast<unsigned>(ESP.getMinFreeHeap() / 1024U), when,
-            otaNote);
+            "MoniDG reiniciado (dev %s, boot #%lu)\nFirmware: %s\nMotivo: %s\nRede: %s (%d dBm)\nHeap: %uk livre, min %uk%s",
+            DEVICE_ID, static_cast<unsigned long>(bootCount), FIRMWARE_VERSION, reason, wifi.localIp().c_str(), static_cast<int>(wifi.rssi()),
+            static_cast<unsigned>(ESP.getFreeHeap() / 1024U), static_cast<unsigned>(ESP.getMinFreeHeap() / 1024U), otaNote);
 
    return String(line);
 }
