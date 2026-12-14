@@ -162,6 +162,9 @@ STATE: head=0 gaps=0 | boot_reason=1 (Energizacao)
 [ 62288] LOOP: maior intervalo entre amostras = 7920ms (nominal 100ms)
 ```
 
+- O bloco acima e' um log real de bancada da Etapa 9. Depois da variante A o diagnostico de amostragem
+  saiu em DUAS linhas (`AQUISICAO: ...` e `LOOP: maior intervalo do loop = ...`), entao a linha
+  `LOOP: maior intervalo entre amostras` daquele log nao aparece mais.
 - `RELOGIO sem referencia` = nenhuma referencia de relogio ainda: todo carimbo novo sai como
   `SessionMillis`. Depois do primeiro sync a linha passa a `RELOGIO sincronizado - dd/mm/aaaa hh:mm`.
 - `build=` e `MD5` mudam a cada compilacao (o banner embute `__DATE__`/`__TIME__`), portanto o exemplo
@@ -211,6 +214,31 @@ aceite - a conversao dos registros **desta** sessao:
    conversao tem de bater ao milissegundo com `epoch - (millisNoSync - millisDoEvento) / 1000`;
 5. volte os dois valores para **0**, grave de novo e confirme que o banner nao tem linha `BENCH`.
 
+## Aquisicao paralela (variante A)
+
+- O ESP32 tem dois nucleos: o `loop()` do Arduino e o TLS rodam no **nucleo 1**; a aquisicao dos quatro
+  GPIOs roda numa task propria no **nucleo 0** (`INPUT_TASK_CORE` em `include/config.h`), com
+  `vTaskDelayUntil` de 100 ms, prioridade 2 e stack de 2,5 KiB.
+- A task e' a **unica dona** do `InputMonitor`: ela aplica o mesmo gate de sempre (`changed() &&
+  settled()`, composto com os quatro canais assentados) e entrega ao `loop()`, por uma fila do FreeRTOS
+  (`INPUT_QUEUE_DEPTH` = 16), a transicao + o **instante real da confirmacao** (`Timestamp` capturado na
+  hora, com `TsKind`/`subsecond`, nunca um epoch inventado). O `loop()` drena a fila no inicio de cada
+  passo, antes de qualquer chamada de rede, e chama `handleTransition()` na ordem dos eventos.
+- O `loop()` continua dono unico de `persisted`, do LittleFS, do Telegram e do ThingsBoard: **nao existe
+  mutex** e o layout de `state.bin`/`pending.bin` nao mudou. `/s` e a faixa do chat leem o estado
+  confirmado (`persisted.power`), a mesma fonte do espelho dos LEDs.
+- Um handshake de 2,8-7,9 s, um DNS morto (~15 s) ou uma consulta do `/ota` (~8,5 s) **nao param mais a
+  amostragem**: a janela cega de 2.300-15.400 ms medida na Etapa 13 cai para ~100-120 ms.
+- Diagnostico a cada `STORAGE_DIAG_MS`:
+  `AQUISICAO: maior intervalo entre amostras = 102ms (nominal 100ms, atrasos=0, filaPerdida=0, modo=task nucleo 0)`,
+  `AQUISICAO: stack livre (minimo) = ... B de 2560 B` e `LOOP: maior intervalo do loop = 7920ms (bloqueio de
+  rede)`. A primeira linha e' a evidencia de aceite da aquisicao; a segunda mostra a folga da task; a
+  terceira mede o bloqueio de rede (o numero que antes saia no diagnostico de amostragem).
+- Contingencia: se a fila ou a task nao puderem ser criadas, o `loop()` volta a amostrar no bloco de
+  100 ms (`modo=loop (contingencia)`) - o firmware nunca fica sem aquisicao.
+- Plano completo, alternativas (inclusive a variante estrutural com a rede no segundo nucleo) e criterio
+  de aceite: `docs/PLANO_PROCESSAMENTO_PARALELO.md`.
+
 ## LEDs indicadores (gabinete)
 
 Quatro LEDs no painel espelham o estado de energia. Eles usam o **mesmo `PowerState` confirmado** que
@@ -237,8 +265,10 @@ mostram um estado que o firmware não considerou real.
 - `indicators.update()` só escreve nos pinos quando a máscara muda (uma comparação por amostra) e cada
   mudança imprime `LEDS: rede=.. alim_rede=.. offgrid=.. gerador=..` no Serial; no boot a primeira
   escrita é o espelho do estado já reconciliado.
-- Limitação conhecida: o `loop()` é único, então uma chamada HTTPS bloqueante (handshake de 2–10 s)
-  atrasa a atualização dos LEDs junto com a amostragem (o Serial avisa com `AVISO: amostragem atrasada`).
+- Limitação conhecida (inalterada pela variante A): o espelho dos LEDs é escrito pelo `loop()`, então uma
+  chamada HTTPS bloqueante (handshake de 2–10 s) ainda pode atrasar a atualização dos LEDs do painel. O que
+  **não** para mais é a amostragem: desde a variante A ela roda numa task no núcleo 0 e a transição chega
+  ao loop com o instante real (`AQUISICAO: maior intervalo entre amostras`).
 
 ## ThingsBoard (Etapa 9)
 
@@ -252,8 +282,8 @@ mostram um estado que o firmware não considerou real.
 - Broker fora: `mqtt falhou`, backoff de 5 s ate 60 s e a fila cresce em `pending.bin` — nada e
   descartado, e a aquisicao dos GPIOs continua.
 - O connect TLS e **sincrono** (2,8 a 7,9 s medidos nesta placa). O diagnostico
-  `LOOP: maior intervalo entre amostras` imprime esse bloqueio em todo log, e a amostragem acontece
-  antes de qualquer chamada de rede.
+  `LOOP: maior intervalo do loop` imprime esse bloqueio em todo log; a aquisicao **nao depende dele** desde
+  a variante A (`AQUISICAO: maior intervalo entre amostras`, medido na task do nucleo 0).
 
 ## Telegram (Etapa 10)
 

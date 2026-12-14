@@ -354,3 +354,37 @@ nenhuma delas altera as regras funcionais invariaveis deste projeto.
   tentativa em 60000ms`, uma única tentativa em 40 s. Build oficial restaurado em seguida.
 
 
+
+## Aquisição em task própria — variante A do processamento paralelo (14/12/2026)
+
+- **Decisão**: mover **somente** a aquisição dos quatro GPIOs para uma task FreeRTOS fixada no **núcleo 0**
+  (o loop do Arduino e o TLS ficam no núcleo 1), em vez da variante estrutural que moveria a pilha de rede.
+  Motivo: o requisito do produto é que a aquisição nunca pare; mover a rede exigiria sincronizar
+  `PersistedState`, LittleFS, `TbQueue`, `TimeSource` e a máquina de fases do notifier (mutex e risco de
+  race conditions) sem ganho de produto equivalente. O plano completo, com as duas variantes e o critério de
+  aceite, está em `docs/PLANO_PROCESSAMENTO_PARALELO.md`.
+- **Contrato**: a task é a única dona do `InputMonitor`; ela mantém o gate de sempre (`changed() &&
+  settled()`) e entrega `{PowerState, Timestamp}` por uma fila do FreeRTOS (16 posições, envio sem
+  bloqueio). O `loop()` drena a fila no início de cada passo, antes de qualquer chamada de rede, e chama
+  `handleTransition()` na ordem dos eventos. `persisted`, LittleFS, Telegram, ThingsBoard e a escrita nos
+  LEDs continuam exclusivamente no loop: **nenhum mutex** e nenhum layout persistido novo.
+- **Instante do evento**: o `Timestamp` é capturado na confirmação (`timeSource.now()`), não no instante em
+  que o loop desbloqueia. Antes o carimbo podia atrasar até 15,4 s (F1), o que subestimava a "Duração" do
+  RETORNO, o `powerSince` do `/s` e o `ts` publicado no ThingsBoard.
+- **`/s` e faixa do aviso de boot**: passaram a ler `persisted.power` (o estado CONFIRMADO, mesma fonte do
+  espelho dos LEDs) em vez de `inputs.state()` — a leitura direta do `InputMonitor` deixaria de ser
+  single-owner com a task no outro núcleo. Na prática é o mesmo dado: a fila é drenada antes dos comandos.
+- **Diagnóstico**: `AQUISICAO: maior intervalo entre amostras = ...ms (nominal 100ms, atrasos=N,
+  filaPerdida=M, modo=task nucleo 0)` mede a task (evidência de aceite) e `LOOP: maior intervalo do loop =
+  ...ms (bloqueio de rede)` mede o que antes saía no diagnóstico de amostragem. O aviso `AVISO: amostragem
+  atrasada` deixou de existir: atrasos viram `atrasos=N`.
+- **Contingência**: se a fila ou a task não puderem ser criadas (heap), o loop volta a amostrar no bloco de
+  100 ms (`modo=loop (contingencia)`) — o firmware nunca fica sem aquisição.
+- **Build**: `SUCCESS`, zero warnings, Flash **1.074.133 B (68,3 %)** e RAM estática **52.336 B (16,0 %)**
+  (+2.604 B / +688 B sobre a 2.0.0); a stack de 2,5 KiB e a fila são alocadas do heap no `setup()`. O
+  harness compila pelo g++ do ESP32 (`-c`, C++17, sem avisos); a execução segue pendente onde houver
+  compilador de host (F37l).
+- **Pendente**: ensaio de bancada com as três janelas (handshake do TB, DNS morto e `/ota`) confirmando
+  `AQUISICAO` ≤ ~120 ms e um pulso curto dentro da janela registrado no ThingsBoard, mais a repetição do
+  ensaio de 2 h.
+

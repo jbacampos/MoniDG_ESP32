@@ -4,6 +4,9 @@
 #include <esp_ota_ops.h>
 #include <esp_system.h>
 #include <esp_timer.h>
+#include <freertos/FreeRTOS.h>
+#include <freertos/queue.h>
+#include <freertos/task.h>
 #include <stdio.h>
 #include <sys/time.h>
 
@@ -97,9 +100,26 @@ PowerState redeFailState{};
 // the window, that intermediate state is already published and has to be corrected with the current one
 // (achado F32); otherwise ThingsBoard and the chat stay stuck in it.
 bool redeGraceSubEventRecorded = false;
-// Diagnostic evidence for the "network never stops the acquisition" acceptance: the largest interval
-// ever observed between two samples of the 100 ms loop.
-uint32_t maxSampleGap = 0;
+// Aquisicao paralela (variante A, docs/PLANO_PROCESSAMENTO_PARALELO.md): a aquisicao roda numa task propria no
+// nucleo 0 e entrega as transicoes confirmadas ao `loop()` (nucleo 1) por esta fila. O loop continua dono
+// unico de `persisted`, do LittleFS, do Telegram e do ThingsBoard - por isso nao ha' mutex.
+struct InputEvent {
+   PowerState state;
+   Timestamp ts;
+};
+
+QueueHandle_t inputQueue = nullptr;
+TaskHandle_t inputTaskHandle = nullptr;
+// Escritos pela task de aquisicao e lidos pelo loop somente para a linha de diagnostico.
+volatile uint32_t inputMaxGapMs = 0;     // maior intervalo entre amostras (evidencia de aceite)
+volatile uint32_t inputLateSamples = 0;  // amostras que passaram de INPUT_SAMPLE_MS + 250 ms
+volatile uint32_t inputQueueDropped = 0; // eventos perdidos por fila cheia (nao deve acontecer)
+uint32_t inputLastSample = 0;
+
+// Evidencia de bloqueio de REDE: maior intervalo entre dois passos do loop (a aquisicao tem metrica
+// propria, medida na task, e nao depende deste numero).
+uint32_t lastLoopMillis = 0;
+uint32_t maxLoopGap = 0;
 
 // RAM only: the Telegram phase being watched and the instant it was first seen, used by
 // handleTelegramCommands() to keep a wedged phase from blocking getUpdates() forever.
@@ -778,6 +798,88 @@ void handleTransition(const PowerState &current, const Timestamp &ts) {
    printStorage("pos-transicao");
 }
 
+// --- Aquisicao paralela (variante A) --------------------------------------------------------------
+//
+// Produtor: unico dono do InputMonitor. Amostra a cada INPUT_SAMPLE_MS e publica SOMENTE transicoes
+// confirmadas - o mesmo gate de antes (changed() && settled()), para nunca publicar um composto
+// misturado. Nao grava estado, nao chama LittleFS e nao fala com a rede: o loop (nucleo 1) continua dono
+// de tudo isso.
+void inputPublish(const PowerState &state, const Timestamp &ts);
+
+// Consumidor: roda no `loop()`, com a transicao ja' na fila. Mantem a ordem e o instante de cada evento.
+void handleInputEvent(const PowerState &state, const Timestamp &ts) {
+   printPower("Transicao confirmada", state);
+
+   // The unchanged-since-boot case still has to be recorded: handleTransition decides.
+   if (!samePowerState(state, persisted.power)) {
+      handleTransition(state, ts);
+      bootNoticeAbandoned = false; // a new transition is a fresh chance for the Telegram API
+   }
+}
+
+void inputPublish(const PowerState &state, const Timestamp &ts) {
+   if (inputQueue == nullptr) {
+      // Contingencia (fila/task nao criadas): entrega direta, no mesmo passo do loop.
+      handleInputEvent(state, ts);
+      return;
+   }
+
+   InputEvent event;
+   event.state = state;
+   event.ts = ts;
+
+   // Nunca bloqueia: se a fila encher (impossivel na pratica), o evento e' descartado e CONTADO.
+   if (xQueueSend(inputQueue, &event, 0) != pdTRUE) {
+      inputQueueDropped = inputQueueDropped + 1;
+   }
+}
+
+// One sampling step: used by the task (normal path) and by the loop (contingency, no task).
+void inputSample(uint32_t now) {
+   const uint32_t gap = static_cast<uint32_t>(now - inputLastSample);
+   inputLastSample = now;
+
+   if (gap > inputMaxGapMs) {
+      inputMaxGapMs = gap;
+   }
+
+   if (gap > (INPUT_SAMPLE_MS + 250UL)) {
+      inputLateSamples = inputLateSamples + 1;
+   }
+
+   inputs.update(now);
+
+   if (inputs.changed() && inputs.settled()) {
+      // Instante REAL da confirmacao (a mesma fonte usada antes da variante A): preserva kind/subsecond
+      // e nunca inventa epoch - antes do NTP continua SessionMillis, resolvido depois por
+      // TimeSource::resolve(). A copia viaja na fila porque o `loop()` pode estar bloqueado na rede.
+      inputPublish(inputs.state(), timeSource.now());
+      inputs.clearChanged();
+   }
+}
+
+// Task fixada no nucleo 0: periodo fixo, sem jitter acumulado (vTaskDelayUntil). Nao imprime no Serial
+// (a linha de diagnostico e' do loop) e nao chama nada que toque `persisted`.
+void inputTask(void *) {
+   inputLastSample = millis();
+
+   TickType_t lastWake = xTaskGetTickCount();
+
+   for (;;) {
+      vTaskDelayUntil(&lastWake, pdMS_TO_TICKS(INPUT_SAMPLE_MS));
+      inputSample(millis());
+   }
+}
+
+// Drena a fila no INICIO de cada passo do loop, antes de qualquer chamada de rede.
+void serviceInputEvents() {
+   InputEvent event;
+
+   while (xQueueReceive(inputQueue, &event, 0) == pdTRUE) {
+      handleInputEvent(event.state, event.ts);
+   }
+}
+
 // Local "alive" marker: while the mains is present, refresh the instant of the last confirmed live
 // reading every ALIVE_INTERVAL_MS. Persisted so the heartbeat/notice can report it after a reboot.
 void updateAlive(uint32_t now) {
@@ -1370,7 +1472,8 @@ void handleTelegramCommands(uint32_t now) {
 
       // Read-only diagnostic reply. Traz, sob demanda, o diagnostico que o aviso de boot de producao
       // deixou de publicar em toda reinicializacao (motivo, execucao anterior, rede, heap, hora). Os
-      // quatro estados vem da MESMA fonte usada pelo monitoramento (InputGroup::state() -> PowerState),
+      // quatro estados vem do estado CONFIRMADO (`persisted.power`) - a mesma fonte do espelho dos LEDs e
+      // da faixa do chat, ja' atualizado pela transicao que a task de aquisicao entregou neste passo -,
       // a versao de FIRMWARE_VERSION e o uptime de millis() (monotonico). Nada e' persistido, o aparelho
       // nao reinicia e nenhum servico externo e' necessario. Enviado em silencio, como a linha de LEDs.
       StatusInfo info;
@@ -1405,7 +1508,7 @@ void handleTelegramCommands(uint32_t now) {
       }
 
       char message[640];
-      buildStatusMessage(inputs.state(), info, message, sizeof(message));
+      buildStatusMessage(persisted.power, info, message, sizeof(message));
 
       int32_t messageId = 0;
 
@@ -1602,7 +1705,7 @@ String buildBootText() {
 // mensagem so', o que apresenta o estado junto com o aviso sem custar um envio a mais.
 String withBootBand(const String &base) {
    char band[VISUAL_BAND_MAX];
-   visualLine(inputs.state(), band, sizeof(band));
+   visualLine(persisted.power, band, sizeof(band));
 
    char text[VISUAL_CARRIER_BASE_MAX + VISUAL_BAND_MAX + 2];
    composeVisualText(base.c_str(), band, text, sizeof(text));
@@ -1629,7 +1732,7 @@ void adoptBootVisualBand(int32_t messageId) {
 
    // O espelho do chat passa a ser a faixa do aviso de boot (RAM): a primeira transicao sera' publicada
    // mesmo que volte a um estado igual ao de uma faixa anterior.
-   lastVisualState = inputs.state();
+   lastVisualState = persisted.power;
    visualStateKnown = true;
 }
 
@@ -2336,12 +2439,42 @@ void setup() {
    wifiWasConnected = wifi.connected();
    printStorage("boot");
    printHistory("boot");
-   lastSample = millis();
+
+   // Aquisicao paralela (variante A): a FILA vem antes da task, e a task so' depois de reconcileBoot(), quando o
+   // InputMonitor ja' tem o estado estabilizado do boot. Fixada no nucleo 0 - o loop do Arduino e o TLS
+   // rodam no nucleo 1, entao um handshake longo (ou um DNS morto) nao interrompe mais a amostragem.
+   inputLastSample = millis();
+   inputQueue = xQueueCreate(INPUT_QUEUE_DEPTH, sizeof(InputEvent));
+
+   if (inputQueue == nullptr) {
+      Serial.println("AVISO: fila da aquisicao nao criada - amostragem volta para o loop (contingencia).");
+   } else if (xTaskCreatePinnedToCore(inputTask, "aquisicao", INPUT_TASK_STACK, nullptr, INPUT_TASK_PRIORITY, &inputTaskHandle, INPUT_TASK_CORE) !=
+              pdPASS) {
+      Serial.println("AVISO: task da aquisicao nao criada - amostragem no loop (contingencia).");
+      vQueueDelete(inputQueue);
+      inputQueue = nullptr;
+   } else {
+      Serial.printf("AQUISICAO: task no nucleo %u (amostra %u ms, prioridade %u, stack %u B, fila %u eventos)\n",
+                    static_cast<unsigned>(INPUT_TASK_CORE), static_cast<unsigned>(INPUT_SAMPLE_MS), static_cast<unsigned>(INPUT_TASK_PRIORITY),
+                    static_cast<unsigned>(INPUT_TASK_STACK), static_cast<unsigned>(INPUT_QUEUE_DEPTH));
+   }
+
+   lastSample = inputLastSample;
    lastDiag = lastSample;
+   lastLoopMillis = lastSample;
 }
 
 void loop() {
    const uint32_t now = millis();
+
+   // Evidencia de bloqueio de REDE: maior intervalo entre dois passos do loop. A aquisicao tem metrica
+   // propria (medida na task, no nucleo 0) e nao depende deste numero.
+   const uint32_t loopGap = static_cast<uint32_t>(now - lastLoopMillis);
+   lastLoopMillis = now;
+
+   if (loopGap > maxLoopGap) {
+      maxLoopGap = loopGap;
+   }
 
    // Etapa 8: non-blocking connectivity, first in the loop so a connection is noticed as early as
    // possible (the NTP sync then happens on this or the next iteration) and never delays the
@@ -2375,39 +2508,24 @@ void loop() {
       onTimeSynced((BENCH_FEATURES && BENCH_EPOCH_SEED_S > 0) ? "semeacao de bancada" : "NTP");
    }
 
+   // Aquisicao paralela (variante A): as transicoes confirmadas pela task de aquisicao (nucleo 0) chegam ANTES de
+   // qualquer chamada de rede deste passo, na ordem em que foram confirmadas e com o instante real de
+   // cada uma. O gate changed() && settled() e o `samePowerState()` continuam iguais aos de antes.
+   if (inputQueue != nullptr) {
+      serviceInputEvents();
+   }
+
+   // Espelho fisico: sempre o estado CONFIRMADO (`persisted.power`), a mesma fonte da faixa do chat.
+   // update() compara a mascara e so' escreve nos pinos quando algo mudou, entao isto custa uma
+   // comparacao na maioria dos passos. A cadencia de 100 ms da origem e' mantida; no modo de contingencia
+   // (fila/task nao criadas) este bloco tambem e' quem amostra - exatamente como antes da variante A.
    if (static_cast<uint32_t>(now - lastSample) >= INPUT_SAMPLE_MS) {
-      // Sample FIRST and measure the interval: the sampling sits before every network call in the
-      // loop, so this gap is the objective measure of "the acquisition was never held".
-      const uint32_t sampleGap = static_cast<uint32_t>(now - lastSample);
       lastSample = now;
 
-      if (sampleGap > maxSampleGap) {
-         maxSampleGap = sampleGap;
+      if (inputQueue == nullptr) {
+         inputSample(now);
       }
 
-      if (sampleGap > (INPUT_SAMPLE_MS + 250UL)) {
-         Serial.printf("[%lu] AVISO: amostragem atrasada %lums (bloqueio de rede?)\n", static_cast<unsigned long>(millis()),
-                       static_cast<unsigned long>(sampleGap));
-      }
-
-      inputs.update(now);
-
-      // Never publish/log a mixed composite while any channel is in debounce.
-      if (inputs.changed() && inputs.settled()) {
-         const PowerState &state = inputs.state();
-         printPower("Transicao confirmada", state);
-         // The unchanged-since-boot case still has to be recorded: handleTransition decides.
-         if (!samePowerState(state, persisted.power)) {
-            handleTransition(state, timeSource.now());
-            bootNoticeAbandoned = false; // a new transition is a fresh chance for the Telegram API
-         }
-         inputs.clearChanged();
-      }
-
-      // Espelho fisico: sempre o estado CONFIRMADO (`persisted.power`), a mesma fonte da faixa do chat.
-      // update() compara a mascara e so' escreve nos pinos quando algo mudou, entao isto custa uma
-      // comparacao na maioria dos passos. Ficar fora do `if` acima garante que a reconciliacao de boot e
-      // a correcao de estado da carencia tambem chegam aos LEDs, sem precisar de outro ponto de chamada.
       indicators.update(persisted.power);
    }
 
@@ -2508,7 +2626,19 @@ void loop() {
                     static_cast<long>(persisted.retDeletePendingId), static_cast<unsigned>(persisted.visualQueue.count),
                     static_cast<unsigned>(persisted.visualQueue.dropped), mirror, static_cast<long>(persisted.lastBootMessageId),
                     static_cast<long>(persisted.lastVisualMessageId));
-      Serial.printf("[%lu] LOOP: maior intervalo entre amostras = %lums (nominal %ums)\n", static_cast<unsigned long>(millis()),
-                    static_cast<unsigned long>(maxSampleGap), static_cast<unsigned>(INPUT_SAMPLE_MS));
+      Serial.printf("[%lu] AQUISICAO: maior intervalo entre amostras = %lums (nominal %ums, atrasos=%lu, filaPerdida=%lu, modo=%s)\n",
+                    static_cast<unsigned long>(millis()), static_cast<unsigned long>(inputMaxGapMs), static_cast<unsigned>(INPUT_SAMPLE_MS),
+                    static_cast<unsigned long>(inputLateSamples), static_cast<unsigned long>(inputQueueDropped),
+                    inputQueue != nullptr ? "task nucleo 0" : "loop (contingencia)");
+      Serial.printf("[%lu] LOOP: maior intervalo do loop = %lums (bloqueio de rede)\n", static_cast<unsigned long>(millis()),
+                    static_cast<unsigned long>(maxLoopGap));
+
+      // Stack livre MINIMA da task de aquisicao (em bytes): evidencia de que 2,5 KiB e' suficiente com
+      // folga. So' existe quando a task foi criada.
+      if (inputTaskHandle != nullptr) {
+         Serial.printf("[%lu] AQUISICAO: stack livre (minimo) = %u B de %u B\n", static_cast<unsigned long>(millis()),
+                       static_cast<unsigned>(uxTaskGetStackHighWaterMark(inputTaskHandle) * sizeof(StackType_t)),
+                       static_cast<unsigned>(INPUT_TASK_STACK));
+      }
    }
 }

@@ -270,7 +270,7 @@ Com a captura aberta (`.\tools\captura_serial.cmd -Seconds 900 -Out "$env:TEMP\c
 | rede/MQTT | `TB: ` / `MQTT` / `reconect` |
 | Telegram | `getUpdates fim ok=` |
 | fila | `pending.bin=` / `gaps=` |
-| bloqueio do loop | `amostragem atrasada` / `maior intervalo entre amostras` |
+| bloqueio do loop | `LOOP: maior intervalo do loop` (rede) / `AQUISICAO: maior intervalo entre amostras` (aquisicao; 14/12/2026+) |
 | poll do Telegram | `TG POLL: falha lenta` + `conexao Nms de Mms` (só na 1.7.3+; `conexao` na 1.7.6+) |
 | retry da notificacao | `TG: retry ... em=Nms ... conexao=Nms (falha lenta; DNS/rota)` (só na 1.7.4+; `conexao` na 1.7.6+) |
 | filtro do espelho de estado | `TG: LEDs aguardando o aviso da queda (graca=/fase=/fila=)` (só na 1.7.6+) |

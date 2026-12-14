@@ -20,7 +20,7 @@ historicas do checklist.
 | Risco | Por que ficou assim |
 |---|---|
 | **`/ota force` nao verifica o binario contra a tag** (sem SHA-256/digest; o asset e' publicado manualmente) | A confirmacao em dois passos (F37e) impede o downgrade acidental, e o `Update` valida a imagem, mas nao que o `FIRMWARE_VERSION` do binario case com a `tag_name`. Aceito para um repositorio de um unico responsavel; conferir o banner/`/s` depois da atualizacao |
-| **Aquisicao cega durante o TLS** (~2,3 s por `getUpdates`, 13-15 s em DNS/rota mortos) | Ja' medido e aceito desde a Etapa 13. A correcao estrutural (isolar apenas `InputMonitor` em task FreeRTOS) foi analisada e nao adotada agora |
+| **Espelho fisico dos LEDs e servicos de rede durante o TLS** (~2,3 s por `getUpdates`, 13-15 s em DNS/rota mortos) | A **aquisicao ja' nao e' cega**: a variante A foi implementada em 14/12/2026 (task FreeRTOS no nucleo 0, `docs/PLANO_PROCESSAMENTO_PARALELO.md`), com a transicao entregue ao loop e o instante real carimbado. O que continua no loop e' o **espelho dos LEDs** e a publicacao: durante um bloqueio de ate' 15 s os LEDs do painel podem ficar defasados e o aviso so' sai quando a rede/loop voltam - o evento, porem, nao se perde e ja' esta' registrado com a hora certa |
 | **ThingsBoard at-least-once**: ate' 15 registros podem ser republicados apos um reboot (`TB_HEAD_SAVE_EVERY = 16`) | Politica de confiabilidade deliberada |
 | **Respostas de `/s` e `/help`** | Um unico slot de REENVIO (RAM): se o envio falhar de forma transitoria, o texto e' reenviado com o mesmo backoff dos avisos. Se o reenvio tambem falhar ate' um erro fatal, a resposta e' descartada com log (o comando nao volta) |
 | **Manutencao dos stickers de 36 h** nunca exercitada ao vivo | Exigiria 36 h de bancada; a politica e o fluxo de rede estao cobertos pelo harness e pelos ensaios de delecao/edicao |
@@ -38,6 +38,10 @@ historicas do checklist.
 - **`/ota force` em dois passos**: `/ota force` deve responder com as duas versões (instalada e
   publicada) pedindo confirmação e **não** reiniciar; `/ota force ok` depois de 30 s deve responder que o
   pedido expirou.
+- **Variante A (aquisicao em task no nucleo 0)**: build e harness ja' conferidos (abaixo); falta o ensaio
+  de bancada com as tres janelas cegas de antes (handshake do TB, DNS morto e `/ota`) confirmando
+  `AQUISICAO: maior intervalo entre amostras` ≤ ~120 ms e um pulso curto DENTRO da janela registrado no
+  ThingsBoard com o instante real. Depois disso, repetir o ensaio de 2 h (secao 25 do checklist).
 
 ## 4. Artefatos locais (nao versionados)
 

@@ -61,6 +61,26 @@ constexpr uint32_t INPUT_STABILIZE_MS = 400;
 constexpr uint32_t INPUT_STABILIZE_MAX_MS = INPUT_STABILIZE_MS + (4UL * INPUT_DEBOUNCE_MS);
 
 // -----------------------------------------------------------------------------
+// Aquisicao em task propria (variante A do plano de processamento paralelo)
+//
+// O ESP32 tem dois nucleos: o loop do Arduino e o TLS rodam no nucleo 1, e a aquisicao dos GPIOs passa a
+// rodar numa task propria no nucleo 0. Assim um handshake de 2,8-7,9 s (ThingsBoard), um DNS morto de
+// ~15 s (F1/F6) ou uma consulta do /ota (~8,5 s medidos) deixam de cegar a amostragem de 100 ms.
+//
+// A task e' a UNICA dona do InputMonitor: ela amostra, confirma o composto (quatro canais assentados) e
+// entrega ao `loop()` a transicao + o instante REAL da confirmacao por uma fila do FreeRTOS. O loop
+// continua dono unico de `persisted`, do LittleFS, do Telegram e do ThingsBoard - por isso NAO ha' mutex.
+// Ver docs/PLANO_PROCESSAMENTO_PARALELO.md.
+//
+// Prioridade 2 > 1 (loop do Arduino), stack de 2,5 KiB e fila de 16 eventos (transicoes sao raras: dois
+// eventos de ATS chegaram com 0,7 s de diferenca no ensaio de 2 h da Etapa 13).
+// -----------------------------------------------------------------------------
+constexpr uint8_t INPUT_TASK_CORE = 0;
+constexpr uint8_t INPUT_TASK_PRIORITY = 2;
+constexpr uint16_t INPUT_TASK_STACK = 2560; // bytes (no ESP-IDF `usStackDepth` e' em bytes)
+constexpr uint8_t INPUT_QUEUE_DEPTH = 16;
+
+// -----------------------------------------------------------------------------
 // Rede (Etapa 8)
 //
 // Espacamento minimo entre tentativas de reconexao Wi-Fi. Tem de ser folgado o bastante para a
