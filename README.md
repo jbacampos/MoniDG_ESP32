@@ -141,7 +141,8 @@ CORE  : Arduino 2.0.17 | ESP-IDF v4.4.7-dirty
 MAC   : 24:62:AB:F0:71:B4
 BOOT  : POWERON (1)
 HEAP  : livre 295492 B | min 285800 B | total 323588 B
-GPIO  : redeDisp=25 alimRede=26 offgrid=32 gerador=33 | active-high | inv=0000
+GPIO  : redeDisp=25 alimRede=26 offgrid=32 gerador=33 | active-high | inv=1111
+LEDS  : redeDisp=16 alimRede=17 offgrid=18 gerador=19 | active-high | espelho do estado confirmado
 TEMPO : amostra 100 ms | debounce 150 ms | estabilizacao 400..1000 ms
 REDE  : STA | ambiente=TESTE | ssid="DispIoT" | credencial=ok
 ==================================================================
@@ -172,6 +173,7 @@ STATE: head=0 gaps=0 | boot_reason=1 (Energizacao)
   (`total`/`head`/`gaps`) e' sempre completo. `HISTORY_DIAG_FULL_SCAN` reativa a varredura do arquivo
   inteiro para uma investigacao pontual.
 - `tempo`/`hist` nao participam de decisao de estado: sao diagnostico, sem rede e sem escrita extra.
+- `GPIO ... inv=1111`: os quatro canais são eletricamente **ACTIVE-LOW** (módulos PC817C entregam 3,3 V quando **não** há tensão na entrada) e normalizados para active-high na leitura (`inputLogicalLevel()`, em `include/input_group.h`). `inv=0000` seria a interface antiga, de relé mecânico - ver `docs/HARDWARE_OTA_DECISIONS.md`.
 
 - `FIRMWARE_VERSION` e `DEVICE_ID` ficam em `include/config.h`. A identidade do `/ota` esta' decidida:
   asset `MoniDG.bin` no repositorio `jbacampos/MoniDG_ESP32`.
@@ -199,13 +201,44 @@ aceite - a conversao dos registros **desta** sessao:
 
 1. grave com os dois valores acima (`pio run -t upload --upload-port COMx`); o atraso pode ser maior
    (120 s dao folga para a acao manual) - a janela conta a partir do boot;
-2. antes do seed, provoque uma mudanca real em GPIO25/26/32/33 (jumper do GPIO25 ao 3V3 e depois
-   solte): cada transicao entra em `pending.bin` como `kind=SessionMillis ts=sem-epoch(millis=...)`;
+2. antes do seed, provoque uma mudanca real em GPIO25/26/32/33 (jumper do GPIO25 ao GND e depois
+   solte; com a interface PC817C, GND no pino corresponde a estado logico `true` e 3V3 a `false` - ver
+   `docs/HARDWARE_OTA_DECISIONS.md`): cada transicao entra em `pending.bin` como
+   `kind=SessionMillis ts=sem-epoch(millis=...)`;
 3. no instante do seed a serial mostra `RELOGIO: sincronizado via semeacao de bancada` e
    `HISTORICO: timestamps de sessao convertidos para Epoch`;
 4. o dump seguinte mostra os mesmos registros como `kind=Epoch ts=<epoch em ms>` com `ordem=ok`; a
    conversao tem de bater ao milissegundo com `epoch - (millisNoSync - millisDoEvento) / 1000`;
 5. volte os dois valores para **0**, grave de novo e confirme que o banner nao tem linha `BENCH`.
+
+## LEDs indicadores (gabinete)
+
+Quatro LEDs no painel espelham o estado de energia. Eles usam o **mesmo `PowerState` confirmado** que
+alimenta a faixa do Telegram e o ThingsBoard (`persisted.power`, atualizado só quando as quatro entradas
+terminam o debounce), nunca a leitura instantânea do GPIO — assim não piscam durante o debounce nem
+mostram um estado que o firmware não considerou real.
+
+| LED | GPIO | Acende quando |
+|---|---:|---|
+| `PIN_LED_REDE_DISP` | 16 | `redeDisponivel` (rede presente) |
+| `PIN_LED_ALIM_REDE` | 17 | `alimentacaoRede` (carga alimentada pela rede) |
+| `PIN_LED_ALIM_OFFGRID` | 18 | `alimentacaoOffgrid` |
+| `PIN_LED_ALIM_GERADOR` | 19 | `alimentacaoGerador` |
+
+- A ordem dos canais é a mesma da faixa do chat e do `PowerState` (`include/led_indicators.h`). Trocar a
+  posição de um bit acenderia o LED errado sem quebrar o chat, por isso `testLedIndicators()` no harness
+  host fixa os quatro bits.
+- `LED_INDICATORS_ACTIVE_HIGH` (`include/config.h`) diz como o LED está montado: `true` = ânodo no GPIO
+  (acende em HIGH); `false` = cátodo no GPIO com ânodo em 3V3 (acende em LOW).
+- Cada LED precisa do seu **resistor série** dimensionado: um GPIO do ESP32 não deve fornecer mais que
+  ~12 mA. GPIO16..19 não são pinos de strapping nesta placa (WROOM, sem PSRAM).
+- O LED acompanha o estado **medido**: ele apaga no instante da queda, enquanto o aviso de FALTA do
+  Telegram só sai depois da carência de 15 s — o mesmo critério do `/s` e do histórico do ThingsBoard.
+- `indicators.update()` só escreve nos pinos quando a máscara muda (uma comparação por amostra) e cada
+  mudança imprime `LEDS: rede=.. alim_rede=.. offgrid=.. gerador=..` no Serial; no boot a primeira
+  escrita é o espelho do estado já reconciliado.
+- Limitação conhecida: o `loop()` é único, então uma chamada HTTPS bloqueante (handshake de 2–10 s)
+  atrasa a atualização dos LEDs junto com a amostragem (o Serial avisa com `AVISO: amostragem atrasada`).
 
 ## ThingsBoard (Etapa 9)
 

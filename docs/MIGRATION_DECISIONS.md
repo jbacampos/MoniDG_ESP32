@@ -72,6 +72,16 @@
 - Acrescentado teste host puro da normalizacao ACTIVE-HIGH/inversao. Build PlatformIO passou; harness
   passou com 440 verificacoes e 0 falhas. Leitura real, inversoes de campo, ruido e estabilizacao
   continuam a requerer bancada.
+- **Mudanca posterior: LEDs indicadores fisicos (GPIO16..19)**: quatro LEDs no gabinete espelham o
+  `PowerState` confirmado (o mesmo da faixa do Telegram e do ThingsBoard), com `include/led_indicators.h`
+  (mascara/nivel puros, cobertos por teste host) e `src/led_indicators.cpp` (escrita de GPIO, so quando a
+  mascara muda). Nao ha impacto em `state.bin`/`pending.bin` nem no contrato de comunicacao.
+- **Mudanca posterior da interface de campo (PC817C)**: a deteccao de 220 V deixou de ser feita por rele
+  mecanico (fechado -> 3,3 V no GPIO) e passou a modulos optoacopladores PC817C, que entregam 3,3 V
+  quando **nao** ha tensao na entrada. A interface ficou eletricamente ACTIVE-LOW e as quatro inversoes
+  passaram a `true` em `include/config.h`; a normalizacao continua concentrada em `inputLogicalLevel()`,
+  e `PowerState`, debounce, carencia, `state.bin` e `pending.bin` nao mudaram. Ver
+  `docs/HARDWARE_OTA_DECISIONS.md`.
 
 ## Decisoes herdadas do MoniRes_ESP32 (referencia para as etapas seguintes)
 

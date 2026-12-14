@@ -14,6 +14,7 @@
 #include "env_tag.h"
 #include "event_duration.h"
 #include "input_monitor.h"
+#include "led_indicators.h"
 #include "ota.h"
 #include "session_lifecycle.h"
 #include "state_store.h"
@@ -67,6 +68,7 @@ static_assert(static_cast<int>(ESP_RST_SDIO) == RESET_CAUSE_SDIO, "esp_reset_rea
 
 namespace {
 InputMonitor inputs;
+LedIndicators indicators;
 TimeSource timeSource;
 StateStore stateStore;
 TbQueue tbQueue;
@@ -288,6 +290,11 @@ void printBootBanner() {
                  static_cast<unsigned>(PIN_ALIM_REDE), static_cast<unsigned>(PIN_ALIM_OFFGRID), static_cast<unsigned>(PIN_ALIM_GERADOR),
                  INPUT_REDE_DISPONIVEL_INVERTED ? 1U : 0U, INPUT_ALIMENTACAO_REDE_INVERTED ? 1U : 0U,
                  INPUT_ALIMENTACAO_OFFGRID_INVERTED ? 1U : 0U, INPUT_ALIMENTACAO_GERADOR_INVERTED ? 1U : 0U);
+   // Espelho fisico: os quatro LEDs do gabinete seguem o estado CONFIRMADO (o mesmo da faixa do chat).
+   Serial.printf("LEDS  : redeDisp=%u alimRede=%u offgrid=%u gerador=%u | %s | espelho do estado confirmado\n",
+                 static_cast<unsigned>(PIN_LED_REDE_DISP), static_cast<unsigned>(PIN_LED_ALIM_REDE),
+                 static_cast<unsigned>(PIN_LED_ALIM_OFFGRID), static_cast<unsigned>(PIN_LED_ALIM_GERADOR),
+                 LED_INDICATORS_ACTIVE_HIGH ? "active-high" : "active-low");
    Serial.printf("TEMPO : amostra %u ms | debounce %u ms | estabilizacao %u..%u ms\n", static_cast<unsigned>(INPUT_SAMPLE_MS),
                  static_cast<unsigned>(INPUT_DEBOUNCE_MS), static_cast<unsigned>(INPUT_STABILIZE_MS),
                  static_cast<unsigned>(INPUT_STABILIZE_MAX_MS));
@@ -2274,10 +2281,26 @@ void setup() {
 
    lastBootCheckpoint = millis();
 
+   // Os LEDs fisicos ficam definidos (todos apagados) antes da primeira medicao: nunca mostram um estado
+   // que ainda nao foi confirmado. O estado real e' escrito depois de reconcileBoot().
+   indicators.begin();
+
    inputs.begin();
 
    const PowerState &initial = inputs.state();
    printPower("Entradas iniciais", initial);
+
+   // Diagnostico: o nivel ELETRICO bruto de cada pino, antes da inversao. Com a interface atual
+   // (PC817C: 3,3 V quando NAO ha tensao na entrada) um canal sem 220 V tem de aparecer em HIGH e o
+   // estado logico correspondente em 0. Esta linha e' o que separa "polaridade configurada ao
+   // contrario" de "modulo desconectado/sem alimentacao" quando o estado reportado parece impossivel
+   // (por exemplo os quatro em 1, que significaria 220 V nas quatro entradas ao mesmo tempo).
+   Serial.printf("[%lu] Entradas bruto: redeDisp=%s alimRede=%s offgrid=%s gerador=%s | 0=LOW 1=HIGH | inv=%u%u%u%u\n",
+                 static_cast<unsigned long>(millis()), digitalRead(PIN_REDE_DISP) == HIGH ? "HIGH" : "LOW",
+                 digitalRead(PIN_ALIM_REDE) == HIGH ? "HIGH" : "LOW", digitalRead(PIN_ALIM_OFFGRID) == HIGH ? "HIGH" : "LOW",
+                 digitalRead(PIN_ALIM_GERADOR) == HIGH ? "HIGH" : "LOW", INPUT_REDE_DISPONIVEL_INVERTED ? 1U : 0U,
+                 INPUT_ALIMENTACAO_REDE_INVERTED ? 1U : 0U, INPUT_ALIMENTACAO_OFFGRID_INVERTED ? 1U : 0U,
+                 INPUT_ALIMENTACAO_GERADOR_INVERTED ? 1U : 0U);
 
    if (persisted.validReliable) {
       printPower("Estado persistido", persisted.power);
@@ -2299,6 +2322,9 @@ void setup() {
    // Boot rule: the measured baseline (or the reconciliation of what happened while the device was
    // off) plus the mandatory boot snapshot carrying this boot's reason.
    reconcileBoot();
+
+   // Estado confirmado do boot (medido agora ou reconciliado com o persistido): primeiro espelho fisico.
+   indicators.update(persisted.power);
 
    Serial.printf("STATE: head=%u gaps=%u | boot_reason=%u (%s)\n", static_cast<unsigned>(persisted.tbLogHead),
                  static_cast<unsigned>(persisted.tbGapCount), static_cast<unsigned>(bootReasonCode), rebootReasonDescription(bootReasonCode));
@@ -2377,6 +2403,12 @@ void loop() {
          }
          inputs.clearChanged();
       }
+
+      // Espelho fisico: sempre o estado CONFIRMADO (`persisted.power`), a mesma fonte da faixa do chat.
+      // update() compara a mascara e so' escreve nos pinos quando algo mudou, entao isto custa uma
+      // comparacao na maioria dos passos. Ficar fora do `if` acima garante que a reconciliacao de boot e
+      // a correcao de estado da carencia tambem chegam aos LEDs, sem precisar de outro ponto de chamada.
+      indicators.update(persisted.power);
    }
 
    // Confirms a rede failure whose grace window has elapsed. Pure state + millis() logic: the rest of

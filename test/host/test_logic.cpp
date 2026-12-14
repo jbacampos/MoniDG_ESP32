@@ -24,6 +24,7 @@
 #include "env_tag.h"
 #include "event_duration.h"
 #include "input_group.h"
+#include "led_indicators.h"
 #include "ota_asset.h"
 #include "ota_body.h"
 #include "ota_version.h"
@@ -149,6 +150,34 @@ void testInputPolarity() {
    EXPECT(inputLogicalLevel(true, false) == true);
    EXPECT(inputLogicalLevel(false, true) == true);
    EXPECT(inputLogicalLevel(true, true) == false);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Physical indicator LEDs: the mask has to follow the SAME order as PowerState / the Telegram band
+// (visual_line.h). Swapping two bits here would light the wrong LED in the enclosure while the chat
+// stayed correct, which is exactly the kind of divergence this test exists to prevent.
+// ---------------------------------------------------------------------------------------------
+void testLedIndicators() {
+   EXPECT(LED_COUNT == 4);
+   EXPECT(LED_BIT_REDE_DISP == 0x01);
+   EXPECT(LED_BIT_ALIM_REDE == 0x02);
+   EXPECT(LED_BIT_ALIM_OFFGRID == 0x04);
+   EXPECT(LED_BIT_ALIM_GERADOR == 0x08);
+
+   EXPECT(ledMask(makeState(false, false, false, false)) == 0x00);
+   EXPECT(ledMask(makeState(true, false, false, false)) == LED_BIT_REDE_DISP);
+   EXPECT(ledMask(makeState(false, true, false, false)) == LED_BIT_ALIM_REDE);
+   EXPECT(ledMask(makeState(false, false, true, false)) == LED_BIT_ALIM_OFFGRID);
+   EXPECT(ledMask(makeState(false, false, false, true)) == LED_BIT_ALIM_GERADOR);
+   EXPECT(ledMask(makeState(true, true, false, false)) == 0x03);
+   EXPECT(ledMask(makeState(false, false, true, true)) == 0x0C);
+   EXPECT(ledMask(makeState(true, true, true, true)) == 0x0F);
+
+   // Electrical level: an active-high assembly lights on HIGH, an active-low one on LOW.
+   EXPECT(ledElectricalLevel(true, true));
+   EXPECT(!ledElectricalLevel(false, true));
+   EXPECT(!ledElectricalLevel(true, false));
+   EXPECT(ledElectricalLevel(false, false));
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -2149,6 +2178,7 @@ int main() {
    testLayout();
    testDebounceTiming();
    testInputPolarity();
+   testLedIndicators();
    testGroupSettled();
    testStaggeredTransferRegression();
    testLongOverlapIsReported();

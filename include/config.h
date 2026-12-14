@@ -9,12 +9,50 @@ constexpr uint8_t PIN_ALIM_REDE = 26;
 constexpr uint8_t PIN_ALIM_OFFGRID = 32;
 constexpr uint8_t PIN_ALIM_GERADOR = 33;
 
-// All signals are normalized logically as ACTIVE-HIGH. Set a channel to true
-// only if its external interface presents the opposite electrical polarity.
-constexpr bool INPUT_REDE_DISPONIVEL_INVERTED = false;
-constexpr bool INPUT_ALIMENTACAO_REDE_INVERTED = false;
-constexpr bool INPUT_ALIMENTACAO_OFFGRID_INVERTED = false;
-constexpr bool INPUT_ALIMENTACAO_GERADOR_INVERTED = false;
+// All signals are normalized logically as ACTIVE-HIGH: `true` always means "this state is present",
+// whatever its electrical level is. Set a channel to true only if its external interface presents the
+// opposite electrical polarity.
+//
+// INTERFACE DE CAMPO (desde a troca do rele mecanico pelos modulos PC817C): o rele fechava o contato
+// entregando 3,3 V ao GPIO quando o estado estava presente. Os modulos optoacopladores atuais entregam
+// 3,3 V quando NAO ha tensao na entrada, ou seja, a interface e' eletricamente ACTIVE-LOW:
+//   - 220 V presente na entrada  -> GPIO em LOW  -> estado logico `true`
+//   - 220 V ausente na entrada   -> GPIO em HIGH -> estado logico `false`
+// Por isso as quatro inversoes estao em `true`.
+//
+// A inversao e' aplicada num unico ponto - inputLogicalLevel() (include/input_group.h), chamada por
+// InputMonitor::readLevels() - de modo que PowerState, o debounce, o snapshot composto, a carencia de
+// 15 s e tudo o que Telegram/ThingsBoard publicam continuam trabalhando no nivel NORMALIZADO
+// (active-high). O layout de state.bin/pending.bin nao muda e nao precisa de migracao: eles guardam o
+// estado logico, nunca o nivel eletrico.
+constexpr bool INPUT_REDE_DISPONIVEL_INVERTED = true;
+constexpr bool INPUT_ALIMENTACAO_REDE_INVERTED = true;
+constexpr bool INPUT_ALIMENTACAO_OFFGRID_INVERTED = true;
+constexpr bool INPUT_ALIMENTACAO_GERADOR_INVERTED = true;
+
+// -----------------------------------------------------------------------------
+// LEDs indicadores fisicos (gabinete)
+//
+// Quatro LEDs que espelham o MESMO PowerState CONFIRMADO que alimenta a faixa do Telegram e o
+// ThingsBoard - nunca a leitura crua do GPIO. Assim o LED nao pisca durante o debounce e nao mostra um
+// estado que o firmware nao considerou real (a mesma regra do snapshot composto de InputGroup).
+//
+// GPIO16..19 no ESP32-WROOM-32 nao sao pinos de strapping, nao tem funcao de boot e nao sao usados por
+// flash. Eles sao os antigos UART2 (U2RXD/U2TXD) por padrao, mas nada neste firmware usa a UART2.
+// Atencao: em modulo WROVER (com PSRAM) GPIO16/17 pertencem a PSRAM - esta placa e' WROOM, sem PSRAM.
+//
+// Cada LED precisa do seu resistor serie dimensionado no hardware (um GPIO do ESP32 nao deve fornecer
+// mais que ~12 mA); ver docs/HARDWARE_OTA_DECISIONS.md.
+// -----------------------------------------------------------------------------
+constexpr uint8_t PIN_LED_REDE_DISP = 16;
+constexpr uint8_t PIN_LED_ALIM_REDE = 17;
+constexpr uint8_t PIN_LED_ALIM_OFFGRID = 18;
+constexpr uint8_t PIN_LED_ALIM_GERADOR = 19;
+
+// Nivel eletrico que ACENDE cada LED:
+//   true  = anodo no GPIO e catodo no GND  (acende em HIGH)
+//   false = catodo no GPIO e anodo no 3V3  (acende em LOW)
+constexpr bool LED_INDICATORS_ACTIVE_HIGH = true;
 
 // Preserve the acquisition timing from the ESP8266 source.
 constexpr uint32_t INPUT_SAMPLE_MS = 100;

@@ -28,24 +28,52 @@ sinais de rede eletrica diretamente aos GPIOs.
 ## Entradas e pinagem aprovada
 
 Os nomes e a ordem abaixo preservam `PowerState` e a configuracao funcional do ESP8266. Os quatro
-sinais sao normalizados como **active-high**; a configuracao de origem tem todas as inversoes `false`.
-No hardware proposto, nivel eletrico alto (3,3 V) significa estado logico `true`, baixo (0 V) significa
-`false`. A interface eletrica externa deve fornecer nivel definido; nao se deve depender de entrada
-flutuante. Configurar como `INPUT` com pull-up/down externo/interface, salvo se a topologia de campo
-for confirmada e justificar um pull interno.
+sinais continuam **normalizados logicamente como active-high**: `true` sempre significa "este estado
+esta presente", qualquer que seja o nivel eletrico. A **interface de campo mudou** do rele mecanico
+(fechado -> 3,3 V no GPIO) para **optoacopladores PC817C**, que entregam 3,3 V quando **nao** ha tensao
+na entrada - ou seja, a interface eletrica e' **ACTIVE-LOW**: 220 V presente -> GPIO LOW -> `true`;
+220 V ausente -> GPIO HIGH -> `false`. Por isso **as quatro inversoes estao em `true`** em
+`include/config.h`, aplicadas num unico ponto: `inputLogicalLevel()` (`include/input_group.h`), usada
+por `InputMonitor::readLevels()`. `PowerState`, o debounce, o snapshot composto, a carencia, o Telegram
+e o ThingsBoard continuam operando no nivel normalizado, e `state.bin`/`pending.bin` guardam o estado
+logico - sem migracao.
 
-| Ordem/estado | GPIO ESP32 | Estado logico `true` | Inversao inicial |
+A interface eletrica externa deve fornecer nivel definido nos dois estados (o PC817C precisa da
+polarizacao/terminacao que garanta HIGH e LOW reais). Manter `INPUT` sem pull interno: o pull-down
+fraco do chip (~45 kOhm) nao vence a saida do modulo e foi descartado por nao acrescentar nada aqui.
+
+| Ordem/estado | GPIO ESP32 | Estado logico `true` | Inversao |
 |---|---:|---|---|
-| `redeDisponivel` (`PIN_REDE_DISP`) | GPIO25 | rede disponivel | nao (`false`) |
-| `alimentacaoRede` (`PIN_ALIM_REDE`) | GPIO26 | carga alimentada pela rede | nao (`false`) |
-| `alimentacaoOffgrid` (`PIN_ALIM_OFFGRID`) | GPIO32 | carga alimentada pelo off-grid | nao (`false`) |
-| `alimentacaoGerador` (`PIN_ALIM_GERADOR`) | GPIO33 | carga alimentada pelo gerador | nao (`false`) |
+| `redeDisponivel` (`PIN_REDE_DISP`) | GPIO25 | rede disponivel | sim (`true`) - nivel LOW |
+| `alimentacaoRede` (`PIN_ALIM_REDE`) | GPIO26 | carga alimentada pela rede | sim (`true`) - nivel LOW |
+| `alimentacaoOffgrid` (`PIN_ALIM_OFFGRID`) | GPIO32 | carga alimentada pelo off-grid | sim (`true`) - nivel LOW |
+| `alimentacaoGerador` (`PIN_ALIM_GERADOR`) | GPIO33 | carga alimentada pelo gerador | sim (`true`) - nivel LOW |
 
 GPIO25/26/32/33 sao GPIOs de entrada/saida utilizaveis e nao sao pinos de strapping de boot do
 ESP32 classico. Nao usar GPIO6–11 (flash), GPIO0/2/5/12/15 (strapping), GPIO1/3 (UART de
 programacao/log) ou GPIO34–39 (somente entrada, sem pull interno) para esta alocacao. Os pinos
 propostos nao incorporam resistores de pull nem isolacao; o circuito real ainda precisa ser
 verificado contra ruido, tensao, polaridade e falha/desconexao dos sensores.
+
+## LEDs indicadores
+
+Quatro LEDs no painel espelham o estado de energia. Sao saidas (GPIO16..19) que seguem o `PowerState`
+CONFIRMADO - o mesmo publicado no Telegram/ThingsBoard -, nunca a leitura instantanea dos GPIOs.
+
+| LED | GPIO | Acende quando |
+|---|---:|---|
+| `PIN_LED_REDE_DISP` | GPIO16 | `redeDisponivel` |
+| `PIN_LED_ALIM_REDE` | GPIO17 | `alimentacaoRede` |
+| `PIN_LED_ALIM_OFFGRID` | GPIO18 | `alimentacaoOffgrid` |
+| `PIN_LED_ALIM_GERADOR` | GPIO19 | `alimentacaoGerador` |
+
+- GPIO16/17 sao os antigos U2RXD/U2TXD e nao tem funcao de boot; o firmware nao usa a UART2. Em modulo
+  WROVER (com PSRAM) eles pertencem a PSRAM - a placa aprovada e' WROOM, sem PSRAM.
+- Cada LED exige **resistor serie** proprio: ~12 mA e' o maximo recomendado por GPIO no ESP32.
+- `LED_INDICATORS_ACTIVE_HIGH` (`include/config.h`) seleciona a montagem: `true` = anodo no GPIO (acende
+  em HIGH); `false` = catodo no GPIO, anodo em 3V3 (acende em LOW).
+- O LED acompanha o estado MEDIDO: apaga no instante da queda, enquanto o aviso de FALTA do Telegram so
+  sai depois da carencia de 15 s (mesmo criterio do `/s` e do historico do ThingsBoard).
 
 **Reset/boot:** EN/RESET reinicia o chip; GPIOs retomam a amostragem no boot, e o estado inicial
 so deve ser aceito apos a estabilizacao/debounce definidos pela logica portavel. Nao ha reset de

@@ -70,14 +70,22 @@ firmware, configuracao/segredos ou APIs ESP8266 foi portado nesta etapa.
 
 ## Etapa 5 — aquisicao GPIO ESP32
 
-- `include/config.h` substitui aliases ESP8266 por GPIO25/26/32/33, com active-high, inversoes
-  individuais configuraveis e os intervalos originais (100/150/400/1000 ms).
+- `include/config.h` substitui aliases ESP8266 por GPIO25/26/32/33, com normalizacao logica
+  active-high, inversoes individuais configuraveis e os intervalos originais (100/150/400/1000 ms).
+  Desde a troca do rele mecanico pelos modulos PC817C a interface e' eletricamente ACTIVE-LOW (220 V
+  presente -> GPIO LOW) e as quatro inversoes estao em `true`.
 - `include/input_monitor.h` e `src/input_monitor.cpp` implementam a camada `pinMode(INPUT)` /
   `digitalRead()` no ESP32 e mantem `InputGroup` como portao do snapshot composto. A funcao pura
-  `inputLogicalLevel()` torna a inversao host-testavel.
+  `inputLogicalLevel()` concentra a inversao (e a torna host-testavel), de modo que `PowerState` e
+  tudo o que e' persistido/publicado seguem no nivel normalizado - sem migracao de dados.
 - `src/main.cpp` inicializa o monitor, amostra a cada 100 ms e so loga transicoes quando os quatro
   canais estao settled. Apos timeout de estabilizacao, o primeiro snapshot composto assentado e
   baseline de boot, nao transicao.
+- `include/led_indicators.h` e `src/led_indicators.cpp` espelham o estado CONFIRMADO (`persisted.power`)
+  em quatro LEDs fisicos (GPIO16..19), com a mesma ordem de canais da faixa do Telegram. A mascara e o
+  nivel eletrico sao puros e cobertos por `testLedIndicators()`; `update()` so escreve quando a mascara
+  muda. O LED segue o estado medido (apaga no instante da queda), enquanto o aviso de FALTA do Telegram
+  espera a carencia de 15 s.
 - A placa/pinagem foi aprovada pelo responsavel em 2026-11-28. Build PlatformIO passou; harness host
   executado nesta etapa: **440 verificacoes, 0 falhas** (inclui quatro combinacoes de polaridade).
 - Nao houve teste de bancada: confirmar nivel/tensao, polaridade, estado desconectado, ruido, boot e

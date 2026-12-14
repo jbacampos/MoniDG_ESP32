@@ -162,12 +162,24 @@ namespace {
       IPAddress resolved;
 
       if (!WiFi.hostByName(TELEGRAM_HOST, resolved)) {
+         // Diagnostic-only: with a marginal Wi-Fi link the lwIP DNS timeout (~14 s observed) is the
+         // first thing to fail, and the generic `start_ssl_client: -1` printed by the core does NOT
+         // say whether the name, the socket or the handshake broke. This line separates DNS from
+         // TCP/TLS and shows the signal level at the instant of the failure.
+         Serial.printf("[%lu] TG DIAG: DNS de %s falhou (rssi=%d dBm)\n", static_cast<unsigned long>(millis()), TELEGRAM_HOST,
+                       static_cast<int>(WiFi.RSSI()));
          client->stop();
          delete client;
          return false;
       }
 
       if (!client->connect(TELEGRAM_HOST, 443)) {
+         // TCP/handshake failure. The socket bound is setTimeout(2): a link with heavy loss or
+         // latency (weak RSSI) cannot complete the SYN/TLS round trips inside it, and the failure
+         // shows up here after ~2 s per attempt.
+         Serial.printf("[%lu] TG DIAG: TCP/TLS de %s falhou ip=%s (rssi=%d dBm, socket=%lus, handshake=%lus)\n",
+                       static_cast<unsigned long>(millis()), TELEGRAM_HOST, resolved.toString().c_str(), static_cast<int>(WiFi.RSSI()),
+                       2UL, static_cast<unsigned long>(TLS_HANDSHAKE_TIMEOUT_S));
          client->stop();
          delete client;
          return false;

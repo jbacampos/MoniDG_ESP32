@@ -40,6 +40,21 @@ void WiFiManager::begin() {
    WiFi.mode(WIFI_STA);
    WiFi.setAutoReconnect(true);
 
+   // Modem sleep DESLIGADO (achado de bancada de 13/12/2026).
+   //
+   // Com o sleep padrao do ESP-IDF (WIFI_PS_MIN_MODEM) a estacao dorme entre beacons e so' acorda no
+   // DTIM: medido nesta placa, o ping da LAN alternava 7/21 ms com 889/1020/1399 ms e 50% de perda, ou
+   // seja, RTT de mais de 1 s em uma rede local. Cada requisicao HTTPS do Telegram custa varios
+   // round-trips (SYN + handshake TLS 1.2) e o cliente tem `setTimeout(2)`; com essa latencia o
+   // connect morria em ~2012 ms por tentativa (`start_ssl_client: -1`) e o aviso de boot/RETORNO
+   // nunca saia, enquanto NTP (UDP, retentativa) e MQTT (servidor no Brasil) passavam em janelas de
+   // sorte.
+   //
+   // O aparelho e' alimentado pela rede (nobreak 12 V), entao o consumo extra de manter o radio
+   // acordado nao e' um problema; a latencia e a confiabilidade do TLS sao. Reverter exige apenas
+   // apagar esta linha.
+   WiFi.setSleep(false);
+
    lastAttempt = millis();
 
    if (credentialsPending()) {
