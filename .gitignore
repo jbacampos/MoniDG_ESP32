@@ -9,3 +9,4 @@ include/secrets.h
 *.map
 *.zip
 *.txt
+*.pptx
