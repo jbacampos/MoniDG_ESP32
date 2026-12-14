@@ -33,6 +33,11 @@ Test-Path "$env:TEMP\soak_e13.done" # True = ensaio terminou
 
 **Anotar**: versao instalada na placa (mande `/s` no chat: deve dizer `Firmware: 1.7.9`).
 
+> **Faixa com largura normal (14/12/2026)**: a faixa termina num **caractere invisivel** (U+2063,
+> `LED_BAND_TAIL` em `include/visual_line.h`) para a bolha nao ficar menor que as outras mensagens quando os
+> quatro LEDs estao apagados. Nao aparece no chat, nao e' espaco e nao muda a leitura da linha - se voce
+> copiar o texto da faixa, os ultimos bytes sao esse separador invisivel (ver secao 26 do checklist).
+>
 > **1.8.0 (retrocesso dos achados F34/F35/F36)**: a faixa de estado voltou a ser **uma mensagem nova por
 > transicao**, com **notificacao** - o Telegram nao notifica uma EDICAO, e o operador precisa ver a mudanca.
 > Consequencias praticas no chat:

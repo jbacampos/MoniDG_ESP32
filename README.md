@@ -351,6 +351,9 @@ Heap: 229k livre, min 222k
 - A última linha é a faixa de estado (os quatro LEDs), composta no instante do envio: o aviso é a
   primeira faixa da sessão. Cada transição seguinte publica **outra** mensagem com a faixa e notifica o
   grupo (uma edição não notifica); as faixas antigas ficam no chat como histórico.
+- A faixa termina num **caractere invisível** (U+2063 INVISIBLE SEPARATOR): ele não aparece no chat e não
+  altera a leitura da linha, mas mantém a bolha com a largura normal de uma mensagem mesmo quando os quatro
+  LEDs estão apagados (`LED_BAND_TAIL` em `include/visual_line.h`).
 - Exatamente **um** aviso fica no chat: o anterior é apagado depois que o novo é confirmado.
 - `Hora` mostra `sem NTP` porque o envio acontece antes da primeira sincronização.
 - Falha de envio entra em backoff (3 → 60 s); erro fatal (401/403/400/409) abandona o aviso neste boot.

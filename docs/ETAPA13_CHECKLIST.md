@@ -912,6 +912,30 @@ comportamento da carência (F18/F33), registrado para não surpreender um `print
 decodifica UTF-8; o firmware de bancada usa `Serial.setTxBufferSize(4096)` **atrás de
 `BENCH_FEATURES`** (em campo não há custo de RAM).
 
+## 26. Fecho invisivel na faixa de estado (14/12/2026)
+
+Pedido de produto: a faixa com os quatro LEDs apagados ("⚪ ⚪ ⚪ ⚪") produzia uma bolha **menor** que as
+demais mensagens do chat. O Telegram dimensiona a bolha pelo texto, e a faixa e' curta demais para a largura
+minima que as outras mensagens tem.
+
+| Item | Como ficou |
+|---|---|
+| Caractere | `LED_BAND_TAIL` (novo, `include/visual_line.h`) = `"\xE2\x81\xA3"` = **U+2063 INVISIBLE SEPARATOR**, anexado no **fim** da faixa por `visualLine()` |
+| Por que U+2063 | e' invisivel e de coluna zero: nao aparece, nao quebra a linha e **nao e' espaco** (o Telegram apara espaco no fim; U+2063 e' preservado, e e' ele que sustenta a largura) |
+| Onde vale | **toda** faixa, porque a composicao e' uma so': mensagem avulsa da transicao (`serviceVisualNotice()`), aviso FALTA/RETORNO (`TelegramNotifier::withVisualBand()`) e aviso de boot (`withBootBand()`) |
+| Tamanho | pior caso 4 LEDs acesos (4 B cada) + 3 espacos + 3 B do fecho = **22 B**; `VISUAL_BAND_MAX` continua **24** (23 com o NUL), sem crescer buffer nenhum |
+| Persistencia | `sizeof(PersistedState)` **inalterado (1644 B)** - a faixa nao e' persistida (so' a composta na hora do envio) |
+| Harness | `testVisualBand()` confere o fecho nas duas faixas medidas, a ausencia de espaco no fim, o tamanho exato (19/20/22 B) e o pior caso dentro de `VISUAL_BAND_MAX` |
+
+**Roteiro de bancada (o que observar)**
+
+1. Estado com os quatro LEDs apagados: a bolha da faixa tem a **mesma largura** das outras mensagens do chat.
+2. Copiar o texto da faixa (Ctrl+C no Telegram Desktop): ele termina nos quatro glifos, sem caractere visivel
+   extra - o U+2063 existe, mas nao aparece.
+3. A faixa dentro do aviso FALTA/RETORNO e a do aviso de boot tambem tem a largura normal (mesmo fecho).
+
+---
+
 
 
 

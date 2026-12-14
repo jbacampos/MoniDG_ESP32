@@ -7,7 +7,8 @@
 
 // A "faixa de estado": a linha com os quatro LEDs, na ordem fixa (rede disponivel, alimentacao pela rede,
 // offgrid, gerador). Circulo branco = sinal apagado; um espaco simples entre eles, sem texto, sem rotulo e
-// sem quebra de linha.
+// sem quebra de linha. No FIM vai um caractere invisivel (U+2063), para a bolha ter a largura normal de uma
+// mensagem mesmo com os quatro LEDs apagados.
 //
 // Vive num header proprio porque DOIS caminhos a publicam: o espelho do chat (main.cpp) e a mensagem do
 // aviso FALTA/RETORNO (telegram_notifier.cpp), que carrega a faixa no fim (achado F35). Logica pura (sem
@@ -24,12 +25,19 @@ constexpr char LED_OFFGRID_ON[] = "\xF0\x9F\x9F\xA1";   // 🟡 alimentacao pelo
 constexpr char LED_GERADOR_ON[] = "\xF0\x9F\x94\xB4";   // 🔴 alimentacao pelo gerador
 constexpr char LED_OFF[] = "\xE2\x9A\xAA";              // ⚪ estado OFF/inativo
 
-// Tamanho maximo da faixa: 4 LEDs (3-4 bytes cada) + 3 espacos + NUL.
+// Fecho INVISIVEL da faixa: U+2063 INVISIBLE SEPARATOR (3 bytes em UTF-8, zero coluna). Ele existe so' para
+// a bolha da faixa ter a largura minima de uma mensagem no Telegram: quatro glifos curtos ("⚪ ⚪ ⚪ ⚪")
+// deixavam a bolha menor que as outras, destoando do resto do chat. Nao e' espaco (nao quebra nem e'
+// aparado), nao aparece e nao altera o significado da linha - o texto continua sendo SO' os quatro LEDs.
+constexpr char LED_BAND_TAIL[] = "\xE2\x81\xA3"; // U+2063 INVISIBLE SEPARATOR (invisivel)
+
+// Tamanho maximo da faixa: 4 LEDs (3-4 bytes cada) + 3 espacos + o fecho invisivel (3 bytes) + NUL.
+// Pior caso: 4 x 4 + 3 + 3 = 22 bytes de texto, 23 com o NUL - os 24 deixam 1 byte de margem.
 constexpr size_t VISUAL_BAND_MAX = 24;
 
 inline void visualLine(const PowerState &s, char *out, size_t outSize) {
-   snprintf(out, outSize, "%s %s %s %s", s.redeDisponivel ? LED_REDE_ON : LED_OFF, s.alimentacaoRede ? LED_ALIM_REDE_ON : LED_OFF,
-            s.alimentacaoOffgrid ? LED_OFFGRID_ON : LED_OFF, s.alimentacaoGerador ? LED_GERADOR_ON : LED_OFF);
+   snprintf(out, outSize, "%s %s %s %s%s", s.redeDisponivel ? LED_REDE_ON : LED_OFF, s.alimentacaoRede ? LED_ALIM_REDE_ON : LED_OFF,
+            s.alimentacaoOffgrid ? LED_OFFGRID_ON : LED_OFF, s.alimentacaoGerador ? LED_GERADOR_ON : LED_OFF, LED_BAND_TAIL);
 }
 
 // Texto publicado no chat: o texto-base (o aviso FALTA/RETORNO, o aviso de boot) e, no FIM, a faixa dos

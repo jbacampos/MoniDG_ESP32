@@ -1216,11 +1216,26 @@ void testVisualBand() {
    char band[VISUAL_BAND_MAX];
 
    visualLine(makeState(true, true, false, false), band, sizeof(band));
-   EXPECT(strcmp(band, "\xF0\x9F\x9F\xA2 \xF0\x9F\x94\xB5 \xE2\x9A\xAA \xE2\x9A\xAA") == 0); // 🟢 🔵 ⚪ ⚪
+   // 🟢 🔵 ⚪ ⚪ + U+2063 (fecho invisivel)
+   EXPECT(strcmp(band, "\xF0\x9F\x9F\xA2 \xF0\x9F\x94\xB5 \xE2\x9A\xAA \xE2\x9A\xAA\xE2\x81\xA3") == 0);
 
    visualLine(makeState(false, false, true, false), band, sizeof(band));
-   EXPECT(strcmp(band, "\xE2\x9A\xAA \xE2\x9A\xAA \xF0\x9F\x9F\xA1 \xE2\x9A\xAA") == 0); // ⚪ ⚪ 🟡 ⚪
+   // ⚪ ⚪ 🟡 ⚪ + U+2063 (fecho invisivel)
+   EXPECT(strcmp(band, "\xE2\x9A\xAA \xE2\x9A\xAA \xF0\x9F\x9F\xA1 \xE2\x9A\xAA\xE2\x81\xA3") == 0);
    EXPECT(strlen(band) < VISUAL_BAND_MAX);
+
+   // O fecho invisivel (U+2063, "\xE2\x81\xA3") fecha TODA faixa: e' ele que da' a bolha a largura normal de
+   // uma mensagem. Nao e' espaco - nao pode haver espaco ASCII no fim, senao o Telegram apara a linha.
+   EXPECT(strcmp(band + strlen(band) - strlen(LED_BAND_TAIL), LED_BAND_TAIL) == 0);
+   EXPECT(band[strlen(band) - 1] != ' ');
+   EXPECT(strlen(band) == strlen("\xE2\x9A\xAA \xE2\x9A\xAA \xF0\x9F\x9F\xA1 \xE2\x9A\xAA") + strlen(LED_BAND_TAIL));
+
+   // Pior caso de largura: os quatro LEDs ACESOS (4 bytes cada) + 3 espacos + o fecho invisivel = 22 bytes,
+   // que ainda cabem em VISUAL_BAND_MAX (23 com o NUL).
+   visualLine(makeState(true, true, true, true), band, sizeof(band));
+   EXPECT(strlen(band) == 22);
+   EXPECT(strlen(band) + 1 <= VISUAL_BAND_MAX);
+   EXPECT(strcmp(band + strlen(band) - strlen(LED_BAND_TAIL), LED_BAND_TAIL) == 0);
 
    // Duas linhas: o texto do aviso e, no FIM, a faixa (ordem F16 dentro da mesma mensagem).
    char text[VISUAL_CARRIER_BASE_MAX + VISUAL_BAND_MAX + 2];
