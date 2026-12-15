@@ -701,7 +701,7 @@ void serviceRedeFailGrace() {
    enqueue(redeFailState, persisted.redeFailStarted);
    notifier.onRedeTransition(persisted.redeFailStarted);
 
-   // Inicio da janela cuja duracao o RETORNO publica ("Duração: 3d 20h 36m 59s"). Fica num campo
+   // Inicio da janela cuja duracao o RETORNO publica ("Queda: 3d 20h 36m 59s"). Fica num campo
    // proprio porque redeFailStarted e' da logica da carencia e muda a cada queda detectada.
    persisted.lastFallTs = persisted.redeFailStarted;
    // A confirmed FALTA is a real transition: its snapshot (the state AT the fall instant) is queued for
@@ -1497,7 +1497,7 @@ void handleTelegramCommands(uint32_t now) {
 
       // Ha' quanto tempo o estado composto esta' inalterado (a ultima transicao CONFIRMADA). A duracao so'
       // e' publicada quando os dois carimbos sao comparaveis (Epoch com Epoch, ou SessionMillis do mesmo
-      // boot) - a MESMA regra do "Duração:" do RETORNO; sem isso a linha diz que e' desconhecida, nunca um
+      // boot) - a MESMA regra do "Queda:" do RETORNO; sem isso a linha diz que e' desconhecida, nunca um
       // valor inventado. `powerSince` e' persistido: um Epoch atravessa o reboot e a contagem continua.
       char stateDuration[24];
 

@@ -281,7 +281,7 @@ sobrevive ao apagamento do sticker (texto simplificado).
 O incansável Sr. Huno comunica:
 💡 A LUZ VOLTOU! 💡
 🕒 09/12/2026 11:12
-⏳ Duração: 3d 20h 36m 59s
+⏳ Queda: 3d 20h 36m 59s
 ```
 
 e, depois de o sticker ser apagado e a mensagem simplificada:
@@ -293,7 +293,7 @@ e, depois de o sticker ser apagado e a mensagem simplificada:
 | Item | Como ficou |
 |---|---|
 | Janela medida | `PersistedState::lastFallTs` (novo, apendado) guarda o instante da **FALTA confirmada**; a duracao e' `formatEventElapsed(lastFallTs, tgTimestamp)` |
-| Padrao da linha | `⏳` (ampulheta, U+23F3) + espaco + `Duração: ...`, igual as linhas anteriores (💡 ... / 🕒 ...) |
+| Padrao da linha | `⏳` (ampulheta, U+23F3) + espaco + `Queda: ...`, igual as linhas anteriores (💡 ... / 🕒 ...). **O rotulo era `Duração:` ate' 14/12/2026 - ver a secao 27** |
 | Formato | `formatUptime()` de `include/status_msg.h` (arquivo copiado, nao alterado): "3d 20h 36m 59s", sem zeros a esquerda, omitindo unidades por magnitude |
 | Instantes nao comparaveis | A duracao e' **omitida** (nunca inventada): epoch x millis, `LostSession` (sessao anterior sem NTP) ou retorno antes da queda. O Serial registra `TG: TEXT_RET duracao da queda=desconhecida` |
 | Texto simplificado | Nao cabe nos 44 B de `StickerEvent::shortText` e **aumentar aquele array deslocaria todo o layout persistido**; o texto longo vive em `StickerLongTextStore` (novo, apendado no fim, 6 entradas de 72 B indexadas pelo `textId`) e o `shortText` fica como fallback truncado |
@@ -608,7 +608,7 @@ Regras pedidas:
 1. Queda de ~5 s (so' carencia): **nenhuma** mensagem e **nenhuma** faixa nova no chat.
 2. Queda de ~40 s: o chat recebe `FALTOU LUZ!` + a faixa `⚪ ⚪ ⚪ ⚪` **na mesma mensagem** (uma bolha, nao
    duas); o log mostra `TEXT_FALL`/`TEXT_RET` e logo depois `TG: LEDs atualizados ... id=N`.
-3. Soltar o jumper: `A LUZ VOLTOU!` + `⏳ Duração: ...` + a faixa nova, tudo numa mensagem; a faixa da queda
+3. Soltar o jumper: `A LUZ VOLTOU!` + `⏳ Queda: ...` + a faixa nova, tudo numa mensagem; a faixa da queda
    anterior continua visivel no aviso anterior (historico congelado).
 4. Comutar o ATS com a rede caida: **a faixa do ultimo aviso e' reescrita** (`LEDs atualizados`, mesmo
    `id`) e o chat continua com uma unica faixa no fim.
@@ -679,7 +679,7 @@ Log do ensaio (trecho do defeito 1):
    `LEDs atualizados id=<o do aviso>`.
 3. ATS comutando com a rede caida: a faixa do aviso e' reescrita (`LEDs atualizados`, mesmo `id`) **inclusive
    quando o ATS volta a um estado que ja' foi o de uma faixa anterior** - era exatamente o defeito do ensaio.
-4. Retorno: `A LUZ VOLTOU!` + `⏳ Duração:` + faixa na mesma bolha; **a transicao seguinte tem de gerar
+4. Retorno: `A LUZ VOLTOU!` + `⏳ Queda:` + faixa na mesma bolha; **a transicao seguinte tem de gerar
    `LEDs atualizados`** (defeito 1) e o `espelho=` do diagnostico tem de acompanhar.
 5. `/s` e `/h`: continuam com `Estado: rede=..` (relatorio) e entram depois da faixa - excecao permitida.
 6. Reducao dos 36 h: o texto simplificado leva a faixa junto e o estado atual e' publicado de novo como faixa
@@ -750,7 +750,7 @@ provadas nos ensaios acima. Fica registrado como pendencia de bancada longa.
    (`TG: LEDs enviados ... id=N`), com a faixa anterior preservada logo acima.
 3. Duas transicoes em menos de 2 s: **uma** mensagem, com o estado final.
 4. Queda de ~40 s: `FALTOU LUZ!` + faixa (estados do instante do envio) na mesma bolha; soltar o jumper:
-   `A LUZ VOLTOU!` + `⏳ Duração:` + faixa, e a transicao seguinte publica **outra** mensagem de faixa.
+   `A LUZ VOLTOU!` + `⏳ Queda:` + faixa, e a transicao seguinte publica **outra** mensagem de faixa.
 5. Forcar link ruim ate' um `transporte=AMBIGUO`: aparece o log `resposta AMBIGUA ... (nao sera repetida)` e
    **nenhuma** segunda faixa igual e' enviada.
 6. `/s`, `/h`, `/reboot`: inalterados. A resposta do `/s` continua com `Estado: rede=..` (relatorio).
@@ -797,7 +797,7 @@ Pedidos da revisao de produto, sem mudanca de arquitetura e sem tocar na logica 
 | Item | Como ficou |
 |---|---|
 | `/s` sem a linha `Estado: rede=.. alim=.. offgrid=.. gerador=..` | a linha repetia os quatro glifos da linha `Energia`. Saiu |
-| `/s` com a duracao do estado atual | `Estado inalterado por 1d 2h 5m 7s`, a partir do novo campo persistido `PersistedState::powerSince` (instante da ultima mudanca CONFIRMADA - o mesmo carimbo do registro de historico). A duracao so' e' publicada quando os carimbos sao comparaveis (Epoch com Epoch, ou SessionMillis do mesmo boot) - a MESMA regra do "Duração:" do RETORNO; caso contrario a linha diz `duração desconhecida` |
+| `/s` com a duracao do estado atual | `Estado inalterado por 1d 2h 5m 7s`, a partir do novo campo persistido `PersistedState::powerSince` (instante da ultima mudanca CONFIRMADA - o mesmo carimbo do registro de historico). A duracao so' e' publicada quando os carimbos sao comparaveis (Epoch com Epoch, ou SessionMillis do mesmo boot) - a MESMA regra do `Queda:` do RETORNO; caso contrario a linha diz `duração desconhecida` |
 | `powerSince` e o reboot | um Epoch NAO e' rebaixado (a contagem continua entre reinicios); um SessionMillis de sessao anterior vira `LostSession` (`session_lifecycle.h`). No boot o campo so' muda quando o estado REALMENTE mudou (ou quando nao havia historico confiavel/reset de ambiente) |
 | `/ota force` com as duas versoes | o primeiro comando CONSULTA a release (sem instalar) e responde `Versão instalada: X` / `Versão publicada no GitHub: Y` / `Tem certeza? ... em até 30s: /ota force ok`. Consulta falhando ou tag invalida/rascunho/pre-lancamento NAO armam o pedido, cada caso com mensagem propria |
 | Janela de confirmacao | `TELEGRAM_OTA_FORCE_CONFIRM_MS` 2 min -> **30 s**, no texto do comando, na mensagem de expiracao e no `/help` |
@@ -933,6 +933,30 @@ minima que as outras mensagens tem.
 2. Copiar o texto da faixa (Ctrl+C no Telegram Desktop): ele termina nos quatro glifos, sem caractere visivel
    extra - o U+2063 existe, mas nao aparece.
 3. A faixa dentro do aviso FALTA/RETORNO e a do aviso de boot tambem tem a largura normal (mesmo fecho).
+
+---
+
+## 27. Rotulo `Duração:` -> `Queda:` no aviso de RETORNO (14/12/2026)
+
+Pedido de produto: a linha do aviso de retorno passa a se chamar `Queda:` - a palavra diz **o que** foi medido
+(quanto tempo a energia ficou fora) em vez de repetir o nome do formato.
+
+| Item | Como ficou |
+|---|---|
+| Linha publicada | `⏳ Queda: 3d 20h 36m 59s` (antes `⏳ Duração: ...`). Emoji, posicao (ultima linha antes da faixa) e formato do valor **inalterados** |
+| Codigo | `TelegramNotifier::buildMessage()` (`src/telegram_notifier.cpp`): o literal do `snprintf` mudou; nenhum outro texto, buffer ou campo persistido mudou |
+| Onde vale | so' no aviso de RETORNO. O `/s` continua com `Estado inalterado por ...` e o texto simplificado dos 36 h continua `💡Energia voltou em ..., após ...` (sem rotulo) |
+| Persistencia | `sizeof(PersistedState)` **inalterado (1644 B)** |
+| Harness | nenhuma verificacao dependia do literal; a suite continua com **1133 verificacoes e as mesmas 2 falhas pre-existentes** (`\nHora: 13:30` na linha 1744 e o overflow do `parseUpdates` na 2149) |
+| Build | `SUCCESS`, 0 warnings |
+| Referencias antigas | as secoes 1-26 e o `TRACEABILITY.md` citam `Duração:` como **historico** da 1.7.5; o exemplo do formato (secao 9) foi atualizado e aponta para esta secao |
+
+**Roteiro de bancada (o que observar)**
+
+1. Queda de ~40 s e soltar o jumper: a mensagem de retorno termina em `⏳ Queda: 0m 40s` (ou a duracao real)
+   seguida da faixa dos LEDs.
+2. Queda com instantes nao comparaveis (`TG: TEXT_RET duracao da queda=desconhecida`): a linha e' **omitida**,
+   como antes - nada de valor inventado.
 
 ---
 

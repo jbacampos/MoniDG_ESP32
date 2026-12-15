@@ -100,7 +100,7 @@ struct StatusInfo {
    uint32_t freeHeap = 0;          // ESP.getFreeHeap()
    uint32_t minFreeHeap = 0;       // ESP.getMinFreeHeap()
    // Ha' quanto tempo o estado composto esta' inalterado ("1d 2h 5m 7s"), ja' formatado pelo chamador
-   // com a MESMA regra do "Duração:" do RETORNO (event_duration.h). Vazio = duracao desconhecida
+   // com a MESMA regra do "Queda:" do RETORNO (event_duration.h). Vazio = duracao desconhecida
    // (carimbos nao comparaveis); a linha entao diz isso em vez de inventar um valor.
    const char *stateSinceText = "";
 };

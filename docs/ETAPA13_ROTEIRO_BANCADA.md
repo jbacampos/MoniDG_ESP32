@@ -241,7 +241,7 @@ Com a captura aberta (`.\tools\captura_serial.cmd -Seconds 900 -Out "$env:TEMP\c
 | `/ota lixo` no chat | **nada acontece** (comando invalido; o Serial mostra `class=NONE`) |
 | Jumper GPIO25 -> 3V3 por **10 s** e soltar | **nada** no Telegram (carencia de 15 s) e nenhum LED de FALTA |
 | Jumper GPIO25 -> 3V3 por **40 s** | aviso **FALTA** com o **instante do inicio** (nao o do fim) e sticker de falta; a faixa dos LEDs vai **na MESMA mensagem** do aviso (1.8.0: com os estados do **momento do envio**) e a fila visual espera a sequencia (`TG: LEDs aguardando o aviso da queda`) |
-| Soltar o jumper | aviso **RETORNO** com a **duração da queda** (`⏳ Duração: 0m 40s`) e a faixa na mesma mensagem; a transicao seguinte tem de gerar uma **mensagem nova** com a faixa (`TG: LEDs enviados ... id=<novo>`, com notificacao) e o `espelho=` acompanha; `TG estado` mostra `fallSticker`/`retSticker` novos; depois do apagamento do sticker, o texto simplificado mantém a duração (`💡Energia voltou em ... após 0m 40s`) |
+| Soltar o jumper | aviso **RETORNO** com a **duração da queda** (`⏳ Queda: 0m 40s`) e a faixa na mesma mensagem; a transicao seguinte tem de gerar uma **mensagem nova** com a faixa (`TG: LEDs enviados ... id=<novo>`, com notificacao) e o `espelho=` acompanha; `TG estado` mostra `fallSticker`/`retSticker` novos; depois do apagamento do sticker, o texto simplificado mantém a duração (`💡Energia voltou em ... após 0m 40s`) |
 | `/s` de novo | `Estado: ... rede=0` (ou o estado que o jumper representa) |
 
 **Anotar**: ids das mensagens, `fallSticker`, `retSticker`, `visualFila` (aparecem na linha `TG estado`).
@@ -289,7 +289,7 @@ Com a captura aberta (`.\tools\captura_serial.cmd -Seconds 900 -Out "$env:TEMP\c
 | coalescencia da faixa | duas transicoes em menos de `VISUAL_BAND_COALESCE_MS` (2 s) produzem UMA faixa com o estado final (1.8.0) |
 | faixa levada pela reducao | a reducao dos 36 h substitui o texto do aviso e leva a faixa junto; NADA e' republicado (1.8.0) |
 | exclusao adiada do RETORNO | `TG: DEL_RET inicio id=N` **depois** de `FALTA concluida` e `TG estado: ... retApagar=N` (só na 1.7.8+) |
-| duracao da queda | `TG: TEXT_RET duracao da queda=` e `Duração:` na mensagem (só na 1.7.5+) |
+| duracao da queda | `TG: TEXT_RET duracao da queda=` e `Queda:` na mensagem (só na 1.7.5+) |
 | texto simplificado | `TG: sticker: texto simplificado id=N resultado=0 (com duracao)` |
 | pior heap | `minfree=` / `\| min ` |
 | comandos | `Comando /s recebido` / `/reboot` / `/ota` / `/ota force recebido` / `/help recebido` |

@@ -664,14 +664,17 @@ String TelegramNotifier::buildMessage(bool returnOfEnergy) const {
 
    // Duracao total da queda: so' no RETORNO e so' quando os dois instantes sao comparaveis (o RETORNO
    // reconstruido no boot sem a FALTA desta sessao/estado persistido nao tem janela para medir). A linha
-   // segue o padrao das anteriores (emoji + espaco + conteudo): "⏳ Duração: 3d 20h 36m 59s".
+   // segue o padrao das anteriores (emoji + espaco + conteudo): "⏳ Queda: 3d 20h 36m 59s".
+   //
+   // O rotulo e' "Queda:", nao "Duracao:" (pedido de produto, 14/12/2026): a palavra diz O QUE foi medido
+   // (quanto tempo a energia ficou fora), sem repetir o nome do formato.
    char outage[56] = {0};
 
    if (returnOfEnergy) {
       char duration[24];
 
       if (formatEventElapsed(state_->lastFallTs, state_->tgTimestamp, duration, sizeof(duration))) {
-         snprintf(outage, sizeof(outage), "\n%s Duração: %s", EMOJI_HOURGLASS, duration);
+         snprintf(outage, sizeof(outage), "\n%s Queda: %s", EMOJI_HOURGLASS, duration);
       }
    }
 

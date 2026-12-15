@@ -493,7 +493,7 @@ struct PersistedState {
    // --- Appended by firmware 1.7.5 (duracao da queda nos avisos) ---
    //
    // Instante da ultima FALTA confirmada: e' o inicio da janela cuja duracao o RETORNO publica
-   // ("Duração: 3d 20h 36m 59s"). Fica aqui, e nao em redeFailStarted, porque aquele campo e' da
+   // ("Queda: 3d 20h 36m 59s"). Fica aqui, e nao em redeFailStarted, porque aquele campo e' da
    // logica da carencia e e' sobrescrito por qualquer queda detectada (inclusive a transitoria).
    // Um RETORNO reconstruido no boot (o tempo desligado nao e' observavel) usa este mesmo instante:
    // a duracao termina no instante do boot, que e' o que a mensagem ja publica como "voltou em".

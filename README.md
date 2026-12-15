@@ -313,7 +313,7 @@ mostram um estado que o firmware não considerou real.
 - O aviso sai como **sticker + mensagem** e a **linha de estado dos LEDs vem sempre depois**: a linha
   silenciosa espera a carencia de 15 s e a sequencia terminar, senao o espelho aparecia no chat antes do
   "FALTOU LUZ!" (corrigido na **1.7.6**, `visualHoldPending()` em `include/tg_maint.h`).
-- O **RETORNO** publica quanto tempo a energia ficou fora (`⏳ Duração: 3d 20h 36m 59s`) e o texto
+- O **RETORNO** publica quanto tempo a energia ficou fora (`⏳ Queda: 3d 20h 36m 59s`) e o texto
   simplificado que substitui o sticker apagado preserva a informacao
   (`💡Energia voltou em 09/12/2026 10:08, após 3d 20h 36m 59s`). Duracao impossivel de medir e' omitida,
   nunca inventada.
