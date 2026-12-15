@@ -48,7 +48,8 @@ historicas do checklist.
 - `dist/MoniDG.bin`, `MoniDG.zip`: saida de build/release; regerar `dist/MoniDG.bin` a cada versao.
 - `*.txt` na raiz (tres relatorios de revisao, notas e roteiros): ignorados por `*.txt`; o conteudo util
   ja' esta consolidado no checklist. Arquivar fora do repositorio quando nao forem mais necessarios.
-- `Esquema.pptx`: **nao rastreado** (apareceria num `git add .`). Decidir entre versionar (e' o esquema
-  eletrico) ou ignorar.
+- `Esquema.pptx`: **nao versionado** por decisao (o esquema eletrico fica fora do repositorio; `*.pptx`
+  esta no `.gitignore`). O arquivo foi removido do indice com `git rm --cached` e continua apenas no disco
+  local - ao clonar o repositorio ele nao vem.
 - `analysis/tools`: `tools/captura_serial.ps1` (captura da serial) e `tools/analisa_ensaio.ps1`
   (metricas do ensaio) continuam uteis na bancada; `tools/test_host.ps1` e' o runner do harness.
