@@ -125,7 +125,7 @@ constexpr bool BENCH_FEATURES = false;
 // INDEPENDENTE desta chave: ele nao e' credencial de Telegram nem de ThingsBoard.
 // -----------------------------------------------------------------------------
 
-constexpr bool TEST_MODE = true; // true = teste, false = producao
+constexpr bool TEST_MODE = false; // true = teste, false = producao
 
 // -----------------------------------------------------------------------------
 // Semeacao de bancada do relogio (Etapa 7)
