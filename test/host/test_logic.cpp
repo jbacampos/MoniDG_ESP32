@@ -1296,12 +1296,14 @@ void testVisualBand() {
 // introduced later start at their safe defaults. An unknown size is rejected.
 // ---------------------------------------------------------------------------------------------
 void testStateMigration() {
-   const size_t sizes[11] = {60, 68, 76, 84, 120, 636, 764, 776, 1244, 1248, 1636};
+   const size_t sizes[12] = {60, 68, 76, 84, 120, 636, 764, 776, 1244, 1248, 1636, 1644};
 
-   // 1636 (1.7.9/1.8.0) + o instante da mudanca do estado atual (Timestamp, 8 B) = 1644.
-   EXPECT(sizeof(PersistedState) == 1644);
+   // 1636 (1.7.9/1.8.0) + o instante da mudanca do estado atual (Timestamp, 8 B) = 1644 (2.0.x..2.1.2).
+   // Achado F38 (2.1.3): + o offset do Telegram em 64 bits no fim = 1644 + 4 de pad de alinhamento
+   // do int64 + 8 = 1656.
+   EXPECT(sizeof(PersistedState) == 1656);
 
-   for (size_t s = 0; s < 11; ++s) {
+   for (size_t s = 0; s < 12; ++s) {
       const size_t size = sizes[s];
       const int fixtureFailures = failures;
 
@@ -1332,6 +1334,8 @@ void testStateMigration() {
       full.tbLogHead = 0x0102;
       full.tbGapCount = 3;
       full.tgUpdateOffset = 999;
+      // Offset de 64 bits (achado F38): so' existe na imagem atual; os prefixos historicos nao o tem.
+      full.tgUpdateOffset64 = 3000000001LL;
       full.pendingBootReason = BOOT_REASON_OTA;
       full.otaRequested = true;
       full.lastVisualMessageId = 777;
@@ -1381,6 +1385,14 @@ void testStateMigration() {
          EXPECT(m.tgUpdateOffset == 0);
          EXPECT(m.pendingBootReason == BOOT_REASON_NONE);
          EXPECT(!m.otaRequested);
+      }
+
+      // Offset de 64 bits (achado F38, apendice depois de 1644): nenhum prefixo historico tem o
+      // campo; a PONTE do adopt() copia o legado int32 quando ele existe (>= 68 B).
+      if (size >= 68) {
+         EXPECT(m.tgUpdateOffset64 == 999);
+      } else {
+         EXPECT(m.tgUpdateOffset64 == 0);
       }
 
       // The visual-line ids exist from 76 bytes on.
@@ -1455,10 +1467,14 @@ void testStateMigration() {
          EXPECT(m.visualCarrierBase[0] == 0);
       }
 
-      // Instante da mudanca do estado atual (rodada final, apendice depois de 1636): nenhum state.bin
-      // anterior tem o campo, entao ele nasce "desconhecido" (value 0) - o /s diz "duração desconhecida"
-      // ate' a proxima transicao.
-      EXPECT(m.powerSince.value == 0);
+      // Instante da mudanca do estado atual (rodada final, apendice depois de 1636): um state.bin de
+      // 1.7.9 ou anterior nao tem o campo, entao ele nasce "desconhecido" (value 0) - o /s diz
+      // "duracao desconhecida" ate' a proxima transicao. A partir de 1644 (2.0.x+) ele e' preservado.
+      if (size >= 1644) {
+         EXPECT(m.powerSince.value == 660);
+      } else {
+         EXPECT(m.powerSince.value == 0);
+      }
 
       printf("  migracao %3u B -> %u B: %s\n", static_cast<unsigned>(size), static_cast<unsigned>(sizeof(PersistedState)),
              (failures == fixtureFailures) ? "OK" : "FALHOU");
@@ -1470,6 +1486,29 @@ void testStateMigration() {
    EXPECT(!StateMigration::isKnownSize(156));
    EXPECT(!StateMigration::isKnownSize(85));
    EXPECT(!StateMigration::isKnownSize(sizeof(PersistedState) + 1));
+
+   // Imagem ATUAL (1656 B, achado F38): o campo de 64 bits vem preenchido e a PONTE do adopt() nao
+   // pode sobrescreve-lo com o legado int32.
+   {
+      PersistedState full{};
+      full.tgUpdateOffset = 999;
+      full.tgUpdateOffset64 = 3000000001LL;
+
+      PersistedState m{};
+      EXPECT(StateMigration::adopt(reinterpret_cast<const uint8_t *>(&full), sizeof(PersistedState), m));
+      EXPECT(m.tgUpdateOffset64 == 3000000001LL);
+      EXPECT(StateMigration::effectiveUpdateOffset(m) == 3000000001LL);
+   }
+
+   // effectiveUpdateOffset: 64 bits vence quando avancou; senao o legado; zero quando nada foi visto.
+   {
+      PersistedState s{};
+      EXPECT(StateMigration::effectiveUpdateOffset(s) == 0);
+      s.tgUpdateOffset = 999;
+      EXPECT(StateMigration::effectiveUpdateOffset(s) == 999);
+      s.tgUpdateOffset64 = 3000000001LL;
+      EXPECT(StateMigration::effectiveUpdateOffset(s) == 3000000001LL);
+   }
 
    uint8_t junk[120] = {0};
    PersistedState untouched{};
@@ -2096,8 +2135,8 @@ void testGetUpdatesParsing() {
       EXPECT(strcmp(v[0].text, "/s") == 0);
    }
 
-   // 7) An update_id above INT32_MAX is read whole by the 64-bit read the diagnostics use (the
-   //    functional int32_t read is untouched by this change; this only documents the value).
+   // 7) An update_id above INT32_MAX: desde o achado F38 (2.1.3) a leitura FUNCIONAL tambem e' de
+   //    64 bits (antes este valor era ignorado pelo avanco e o lote voltava para sempre).
    {
       bool ov = true;
       UpdView v[8];
@@ -2170,20 +2209,68 @@ void testOffsetSkipContingency() {
       EXPECT(maxUpdateOffset(doc["result"].as<JsonArray>()) == 711);
    }
 
-   // 4) Ids inutilizaveis nao movem o offset: zero, acima da faixa int32 (o offset persistido e' int32_t)
-   //    e lote vazio. O chamador entao MANTEM o offset em vez de gravar um numero invalido.
+   // 4) Achado F38: id acima de INT32_MAX NAO e' mais inutilizavel - o offset e' int64_t e o lote
+   //    avanca para 3000000001. Antes a contingencia devolvia 0 e o lote ficava preso para sempre.
+   //    Id zero continua ignorado, e lote vazio devolve 0.
    {
       StaticJsonDocument<TG_OFFSET_SKIP_FILTER_CAPACITY> filter;
       buildOffsetOnlyFilter(filter.to<JsonObject>());
 
       DynamicJsonDocument doc(TG_OFFSET_SKIP_DOC_CAPACITY);
-      const char *useless = "{\"ok\":true,\"result\":[{\"update_id\":0},{\"update_id\":3000000000}]}";
-      EXPECT(deserializeJson(doc, useless, DeserializationOption::Filter(filter)) == DeserializationError::Ok);
-      EXPECT(maxUpdateOffset(doc["result"].as<JsonArray>()) == 0);
+      const char *big = "{\"ok\":true,\"result\":[{\"update_id\":0},{\"update_id\":3000000000}]}";
+      EXPECT(deserializeJson(doc, big, DeserializationOption::Filter(filter)) == DeserializationError::Ok);
+      EXPECT(maxUpdateOffset(doc["result"].as<JsonArray>()) == 3000000001LL);
 
       JsonArray none;
       EXPECT(maxUpdateOffset(none) == 0);
    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Achado F38 (22/12/2026): o offset era int32_t e so' era persistido nos caminhos que reiniciam.
+// Um update_id acima de INT32_MAX nunca avancava o cursor, e o mesmo lote (/s + /ota) era
+// reexecutado a cada poll (~22 s) para sempre. As regras puras abaixo sao a correcao: avanco
+// monotono em 64 bits, anti-replay por lote e a ponte de migracao do offset persistido.
+// ---------------------------------------------------------------------------------------------
+void testUpdateOffsetRules() {
+   // updateOffsetAdvance: avanco normal.
+   EXPECT(updateOffsetAdvance(0, 41) == 42);
+   EXPECT(updateOffsetAdvance(42, 42) == 43);
+
+   // Monotono: lote fora de ordem ou reentrega nao regride o cursor.
+   EXPECT(updateOffsetAdvance(100, 50) == 100);
+   EXPECT(updateOffsetAdvance(100, 99) == 100);
+   EXPECT(updateOffsetAdvance(100, 100) == 101);
+
+   // Ids invalidos nao movem o cursor.
+   EXPECT(updateOffsetAdvance(100, 0) == 100);
+   EXPECT(updateOffsetAdvance(100, -5) == 100);
+   EXPECT(updateOffsetAdvance(0, INT64_MAX) == 0);
+
+   // Acima de INT32_MAX: era exatamente o descarte que travava o lote em 22/12/2026.
+   EXPECT(updateOffsetAdvance(0, 2147483647LL) == 2147483648LL);
+   EXPECT(updateOffsetAdvance(2147483648LL, 3000000000LL) == 3000000001LL);
+   EXPECT(updateOffsetAdvance(3000000001LL, 3000000000LL) == 3000000001LL);
+
+   // updateIsNew: semantica "offset N = proximos updates com id >= N".
+   EXPECT(updateIsNew(0, 1));                  // nada confirmado ainda: tudo e' novo
+   EXPECT(updateIsNew(100, 100));              // fronteira: ainda nao confirmado
+   EXPECT(updateIsNew(100, 101));
+   EXPECT(!updateIsNew(100, 99));              // replay: ja' confirmado
+   EXPECT(!updateIsNew(100, 1));               // replay antigo
+   EXPECT(!updateIsNew(0, 0));                 // id invalido nunca e' novo
+   EXPECT(!updateIsNew(100, -1));
+   EXPECT(updateIsNew(3000000001LL, 3000000001LL));
+   EXPECT(!updateIsNew(3000000001LL, 3000000000LL));
+
+   // Sequencia do episodio real: /s e /ota executam uma vez; o lote reentregue nao executa de novo,
+   // e o avanco em 64 bits faz o poll seguinte pedir alem do lote.
+   int64_t offset = updateOffsetAdvance(0, 3000000000LL);
+   offset = updateOffsetAdvance(offset, 3000000001LL);
+   EXPECT(offset == 3000000002LL);
+   EXPECT(!updateIsNew(offset, 3000000000LL));
+   EXPECT(!updateIsNew(offset, 3000000001LL));
+   EXPECT(updateIsNew(offset, 3000000002LL));
 }
 #endif
 
@@ -2232,6 +2319,7 @@ int main() {
 #ifdef HAVE_TG_UPDATES_TESTS
    testGetUpdatesParsing();
    testOffsetSkipContingency();
+   testUpdateOffsetRules();
 #endif
 
    printf("\n%d verificacoes, %d falha(s)\n", checks, failures);

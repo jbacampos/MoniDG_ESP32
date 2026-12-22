@@ -422,6 +422,12 @@ struct PersistedState {
    // Last Telegram update_id + 1 that was already processed. Persisted only when a
    // received command can reboot the device before the next getUpdates(), so the same
    // /reboot or /ota is not delivered and executed again after the reset.
+   //
+   // LEGADO desde a 2.1.3 (achado F38): o offset em vigor passou a ser tgUpdateOffset64,
+   // apendado no fim do struct. Este campo continua existindo (remover mudaria o offset de
+   // todos os campos seguintes e invalidaria os state.bin atuais); ele so' serve de ponte de
+   // migracao para uma imagem gravada por firmware anterior (StateMigration::adopt) e nao e'
+   // mais escrito pelo caminho normal.
    int32_t tgUpdateOffset = 0;
 
    // Marks the next boot as caused by an OTA update instead of a generic reset.
@@ -532,6 +538,14 @@ struct PersistedState {
    // Appended at the END to keep every earlier field offset: o state.bin de 1636 B (1.7.9/1.8.0) e' um
    // prefixo exato deste layout.
    Timestamp powerSince{};
+
+   // --- Appended by firmware 2.1.3 (achado F38: loop de replay do getUpdates) ---
+   //
+   // O offset do Telegram passou a ser int64_t: um update_id acima de INT32_MAX era ignorado
+   // pelo avanco e o mesmo lote (/s + /ota) voltava a cada poll para sempre (22/12/2026).
+   // Appended at the END to keep every earlier field offset: um state.bin de 2.1.2 (1644 B) e'
+   // um prefixo exato deste layout (StateMigration::adopt faz a ponte a partir do legado int32).
+   int64_t tgUpdateOffset64 = 0;
 };
 
 // Reason of a boot/reboot. The CODE is the STABLE value published (as a NUMBER) to ThingsBoard

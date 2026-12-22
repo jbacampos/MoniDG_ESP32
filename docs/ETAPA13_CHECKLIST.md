@@ -960,6 +960,39 @@ Pedido de produto: a linha do aviso de retorno passa a se chamar `Queda:` - a pa
 
 ---
 
+## 28. Loop de replay do `/ota` apos a atualizacao para a 2.1.2 (22/12/2026) - achado F38
+
+Episodio real em campo (sem Serial disponivel, ele esta' no local definitivo): `/ota` instalou a 2.1.2 uma
+unica vez (boot #787), mas o chat passou a receber a cada ~22 s o par `MoniDG ja' esta' atualizado` +
+banner do `/s` - **mesmo boot**, uptime so' crescendo. Nao era loop de reboot nem de instalacao: era o mesmo
+lote do `getUpdates` (`/s` + `/ota`) reentregue e reexecutado a cada poll, porque o cursor nunca avancava de
+forma duravel. Dois defeitos combinados:
+
+| # | Defeito | Evidencia no codigo (antes da correcao) |
+|---|---|---|
+| F38a | **Offset int32 com teto**: a leitura funcional de `update_id` era `int32_t` com guarda `id < INT32_MAX`; acima de 2.147.483.647 o avanco era **ignorado** e a contingencia `maxUpdateOffset()` tambem descartava o id. O diagnostico `fits_int32=0` ja' existia, mas so' logava | `src/telegram.cpp` (leitura `functionalId`), `include/tg_offset_skip.h` (`id > INT32_MAX - 1 -> continue`) |
+| F38b | **Offset so' persistido nos caminhos que reiniciam**: `/s`, `/help` e `/ota` ja'-atualizado avancavam o cursor so' em RAM; qualquer reboot (o da instalacao da OTA, na troca TEST->PROD do boot #787) ressuscitava os comandos ja' executados. O first-poll `offset=-1` ainda **executava** o update mais recente, contra o comentario que dizia o contrario | `handleTelegramCommands()` gravava o offset so' em `/ota`-instala e `/reboot`; `processUpdates()` ligava flags tambem no lote do first-poll |
+
+| Item | Como ficou (2.1.3) |
+|---|---|
+| Regras puras | `include/tg_offset_skip.h`: `updateOffsetAdvance()` (avanco monotono em `int64_t`, sem teto de 32 bits; `INT64_MAX` nunca avanca) e `updateIsNew()` (anti-replay: so' executa comando quem tinha `id >= offset` no inicio do lote). `maxUpdateOffset()` devolve `int64_t` pela mesma regra |
+| Offset em RAM | `Telegram::updateOffset_`/`begin()`/`updateOffset()` em `int64_t`; leitura unica de 64 bits em `processUpdates()` (o `fits_int32` segue so' como diagnostico, com `new=`/`exec=` no log do item) |
+| Persistencia | `PersistedState::tgUpdateOffset64` (apendice no fim); `StateMigration::adopt()` faz a ponte a partir do legado int32 e `effectiveUpdateOffset()` e' a fonte do `telegram.begin()`. O campo int32 antigo fica como legado (remover mudaria todos os offsets seguintes) |
+| Gravacao duravel | `handleTelegramCommands()` persiste o offset **logo apos cada poll que o avancou** (so' quando mudou; poll vazio nao toca o flash), com log `TG: offset persistido A -> B`; falha de escrita faz rollback do campo e loga - o anti-replay em RAM cobre a sessao. Os commits transacionais de `/ota`-instala e `/reboot` (F24) continuam, agora em 64 bits |
+| First-poll | O lote `offset=-1` so' **alinha** o cursor (`alignOnlyPoll_`): avanca o offset sem ligar flag nenhuma - um `/reboot` antigo nao executa mais apos troca de ambiente/dispositivo novo |
+| Fence | `resetCrossEnvironmentStore()` zera os dois campos do offset |
+| Persistencia (layout) | `sizeof(PersistedState)` **1644 -> 1656 B** (4 B de pad de alinhamento do `int64_t` + 8 B); 1644 entra em `kLegacySizes[]` e os prefixos antigos migram sem perda (harness cobre os 12 tamanhos, incl. a ponte e a imagem atual) |
+| Harness | `testUpdateOffsetRules()` (novo: avanco normal/monotono/invalido/acima de INT32_MAX, fronteiras do anti-replay e a sequencia do episodio) + expectativas F26 invertidas (id 3.000.000.000 agora avanca para 3000000001) + migracao 1656/1644 - **1220 verificacoes, as mesmas 2 falhas pre-existentes** da secao 27 (nenhuma nova) |
+| Build | `SUCCESS`, 0 warnings, Flash 1.075.241 B (68,4%), RAM 52.352 B (16,0%); versao **2.1.3** |
+
+**Roteiro de bancada (o que observar)** - ver tambem a Fase 6 em `ETAPA13_ROTEIRO_BANCADA.md`:
+
+1. `/s` duas vezes: duas respostas, **nenhuma repeticao** nos 3 polls seguintes (~66 s); Serial mostra `TG: offset persistido` apos cada comando.
+2. **Power-cycle logo apos um `/s`**: no boot seguinte o `/s` **nao** e' reexecutado (este e' o teste que reproduz o F38b).
+3. `/reboot`: reinicia **uma vez** e nao repete; `/ota` ja'-atualizado: idem, sem rajada.
+4. Troca `TEST_MODE`: sem rajada de replay (o first-poll so' alinha); Serial `TG UPD ITEM comando ignorado (replay/alinhamento)` se algum lote antigo aparecer.
+5. Em campo (bot de producao): na primeira subida da 2.1.3 o lote travado pode executar **mais uma vez** (ainda nao confirmado) - esperado; a partir dai o cursor avancou e persistiu, e o loop acaba. Upload por USB (`dist\MoniDG.bin`): `/ota` e `/reboot` estao atras do lote travado e nao destravam o aparelho.
+
 
 
 

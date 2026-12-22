@@ -21,7 +21,9 @@ public:
 
    // restoredUpdateOffset is the persisted update_id + 1 (0 when nothing is known yet).
    // It is restored so an update already processed before a reboot is not executed again.
-   bool begin(int32_t restoredUpdateOffset = 0);
+   // int64_t desde a 2.1.3 (achado F38): um update_id acima de INT32_MAX era ignorado pelo
+   // avanco e o mesmo lote voltava para sempre; o offset nao cabe mais em 32 bits.
+   bool begin(int64_t restoredUpdateOffset = 0);
 
    void update(uint32_t now);
 
@@ -72,9 +74,10 @@ public:
    // (main.cpp), which owns the current state and the uptime, exactly like /reboot and /ota.
    bool commandStatusRequested();
 
-   // update_id + 1 of the last processed batch. The caller persists it when a received
-   // command is about to reboot the device, before doing so.
-   int32_t updateOffset() const;
+   // update_id + 1 of the last processed batch. The caller persists it (achado F38) DURING the
+   // session, as soon as it advances - not only on the reboot paths - so a power cut cannot
+   // resurrect updates that were already executed.
+   int64_t updateOffset() const;
 
    // Diagnostic counters, read by the periodic DIAG line.
    uint32_t reuseAttempts() const;
@@ -126,8 +129,12 @@ private:
    // Duration of the connection phase (DNS + TLS handshake) of the last request, in ms (achado F17). 0
    // when the connection was reused or never attempted.
    uint32_t lastConnectMs_ = 0;
-   int32_t updateOffset_ = 0;
+   int64_t updateOffset_ = 0;
    bool firstPoll_ = true;
+   // O lote do first-poll (`offset=-1`) SO' alinha o cursor: avanca o offset sem ligar flag
+   // nenhuma de comando (achado F38). Antes, o update mais recente - possivelmente um /reboot
+   // antigo - era EXECUTADO logo apos a troca de ambiente ou num dispositivo novo.
+   bool alignOnlyPoll_ = false;
 
    bool rebootRequested_ = false;
    bool otaRequested_ = false;

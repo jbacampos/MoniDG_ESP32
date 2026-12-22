@@ -1129,6 +1129,7 @@ void resetCrossEnvironmentStore() {
    persisted.tbGapCount = 0;
 
    persisted.tgUpdateOffset = 0;
+   persisted.tgUpdateOffset64 = 0;
    persisted.tgPending = false;
    persisted.tgPendingRede = false;
    persisted.tgPending2 = false;
@@ -1281,6 +1282,28 @@ void handleTelegramCommands(uint32_t now) {
    // o aviso que o operador esta' esperando. O poll e' adiado ate' o envio sair ou desistir.
    if (!notifying && !telegramRetryWaiting()) {
       telegram.update(now);
+
+      // Achado F38: o offset NOVO e' persistido DURANTE a sessao, logo apos o poll - nao so' nos
+      // caminhos que reiniciam (/ota instala, /reboot). Sem isto, /s, /help e /ota ja'-atualizado
+      // eram reexecutados apos qualquer reboot ou queda de energia (e um update_id acima de
+      // INT32_MAX nem em RAM avancava). So' grava quando o cursor andou: poll vazio nao toca o flash.
+      // Falha de escrita: loga e segue - o anti-replay em RAM ja' impede a repeticao nesta sessao.
+      const int64_t polledOffset = telegram.updateOffset();
+
+      if (polledOffset > persisted.tgUpdateOffset64) {
+         const int64_t previousOffset = persisted.tgUpdateOffset64;
+
+         persisted.tgUpdateOffset64 = polledOffset;
+
+         if (saveState()) {
+            Serial.printf("[%lu] TG: offset persistido %lld -> %lld\n", static_cast<unsigned long>(now),
+                          static_cast<long long>(previousOffset), static_cast<long long>(polledOffset));
+         } else {
+            persisted.tgUpdateOffset64 = previousOffset;
+            Serial.printf("[%lu] TG: offset %lld NAO persistido (state.bin); replay-so-em-RAM ate' a proxima gravacao\n",
+                          static_cast<unsigned long>(now), static_cast<long long>(polledOffset));
+         }
+      }
    } else if (static_cast<uint32_t>(now - lastPollDeferredLog) >= 15000UL) {
       // Diagnostico (12/12/2026): sem esta linha um /s enviado durante uma sequencia em voo ou um
       // backoff de envio nao deixava rastro nenhum no Serial. Uma linha a cada 15 s no maximo.
@@ -1412,16 +1435,16 @@ void handleTelegramCommands(uint32_t now) {
          // respondia "Reiniciando para atualizar" e reiniciava mesmo quando state.bin nao podia ser
          // gravado: nada era instalado, a promessa ficava sem cumprimento e o operador nao tinha como
          // saber. O offset e' gravado no MESMO commit (sem ele o /ota voltaria depois do reboot).
-         const int32_t previousOffset = persisted.tgUpdateOffset;
+         const int64_t previousOffset = persisted.tgUpdateOffset64;
 
-         persisted.tgUpdateOffset = telegram.updateOffset();
+         persisted.tgUpdateOffset64 = telegram.updateOffset();
          persisted.otaRequested = true;
          snprintf(persisted.otaAssetUrl, sizeof(persisted.otaAssetUrl), "%s", assetUrl.c_str());
          persisted.pendingBootReason = BOOT_REASON_OTA;
 
          if (!saveState()) {
             // Rollback: sem o pedido gravado nada pode ficar marcado para o proximo boot.
-            persisted.tgUpdateOffset = previousOffset;
+            persisted.tgUpdateOffset64 = previousOffset;
             persisted.otaRequested = false;
             persisted.otaAssetUrl[0] = '\0';
             persisted.pendingBootReason = BOOT_REASON_NONE;
@@ -1450,12 +1473,12 @@ void handleTelegramCommands(uint32_t now) {
       // Persist the Telegram offset BEFORE the reboot, otherwise the same update is delivered again on
       // the next boot and the command loops forever. Sem conferir a gravacao, reiniciar criaria
       // exatamente esse laco (o comando voltaria em todo boot): melhor recusar e continuar vivo.
-      const int32_t previousOffset = persisted.tgUpdateOffset;
+      const int64_t previousOffset = persisted.tgUpdateOffset64;
 
-      persisted.tgUpdateOffset = telegram.updateOffset();
+      persisted.tgUpdateOffset64 = telegram.updateOffset();
 
       if (!saveState()) {
-         persisted.tgUpdateOffset = previousOffset;
+         persisted.tgUpdateOffset64 = previousOffset;
 
          Serial.println("TG: /reboot recusado (state.bin nao gravado); nada foi reiniciado.");
          telegram.sendText("Não foi possível gravar o estado. O reinício foi cancelado; tente novamente.");
@@ -2368,7 +2391,7 @@ void setup() {
       Serial.printf("TG: credencial pendente em %s (ambiente %s) - bot nao sera consultado\n", activeSecretsFileName(),
                     TEST_MODE ? "TESTE" : "PRODUCAO");
    } else {
-      telegram.begin(persisted.tgUpdateOffset);
+      telegram.begin(StateMigration::effectiveUpdateOffset(persisted));
       // Etapa 11: the notifier owns the FALTA/RETORNO phases (persisted), the message texts and the
       // adjective/verb rotation. It reuses the same state image, so a reboot resumes the phase.
       notifier.begin(&telegram, &stateStore, &persisted);

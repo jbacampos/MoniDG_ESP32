@@ -493,7 +493,7 @@ namespace {
    }
 } // namespace
 
-bool Telegram::begin(int32_t restoredUpdateOffset) {
+bool Telegram::begin(int64_t restoredUpdateOffset) {
    lastPoll_ = 0;
    pollDelayMs_ = TELEGRAM_GETUPDATES_INTERVAL_MS;
    updateOffset_ = restoredUpdateOffset;
@@ -501,6 +501,7 @@ bool Telegram::begin(int32_t restoredUpdateOffset) {
    // for offset = updateOffset_. Otherwise Telegram returns the last update (the very
    // /reboot that restarted the device) and the command would loop forever.
    firstPoll_ = (updateOffset_ == 0);
+   alignOnlyPoll_ = false;
    rebootRequested_ = false;
    otaRequested_ = false;
    otaForceRequested_ = false;
@@ -1095,7 +1096,7 @@ bool Telegram::processUpdates(const String &response) {
    // Diagnostic-only: instant this poll started and the offset BEFORE processing, so a frozen
    // offset is visible in a single line.
    const uint32_t diagStart = millis();
-   const int32_t offsetBefore = updateOffset_;
+   const int64_t offsetBefore = updateOffset_;
 
    const int jsonStart = response.indexOf("{\"ok\"");
 
@@ -1158,20 +1159,23 @@ bool Telegram::processUpdates(const String &response) {
    bool haveId = false;
 
    for (JsonObject update : results) {
-      // Offset MONOTONICO (achado F26): o offset so' anda para frente. Um item sem update_id (0) ou um
-      // lote entregue fora de ordem nao pode regredir o cursor, o que faria o poll reentregar updates ja
-      // processados. O limite INT32_MAX - 1 evita o estouro de `id + 1` num int32.
-      const int32_t functionalId = update["update_id"] | 0;
-
-      if (functionalId > 0 && functionalId < INT32_MAX && (functionalId + 1) > updateOffset_) {
-         updateOffset_ = functionalId + 1;
-      }
-
-      // Diagnostic-only: 64-bit-safe read of the SAME field, so a value the functional int32_t
-      // read above would narrow stays visible. Never used to set the offset. fits_int32=0 is
-      // exactly the case where that functional conversion is lossy.
+      // Leitura UNICA de 64 bits (achado F38): o offset funcional e' int64_t desde a 2.1.3. Antes, a
+      // leitura era int32_t com guarda `id < INT32_MAX`: um update_id acima desse teto era IGNORADO,
+      // o cursor nunca avancava e o mesmo lote voltava a cada poll (loop de 22/12/2026). `fits_int32`
+      // segue no log apenas como diagnostico do valor.
       const int64_t id64 = update["update_id"].as<int64_t>();
       const bool idFitsInt32 = (id64 >= 0) && (id64 <= static_cast<int64_t>(INT32_MAX));
+
+      // Offset MONOTONICO (achados F26/F38): so' anda para frente, sem teto de 32 bits. Um item sem
+      // update_id (0) ou um lote fora de ordem nao pode regredir o cursor.
+      updateOffset_ = updateOffsetAdvance(updateOffset_, id64);
+
+      // Anti-replay (achado F38): um update ja' confirmado no inicio do lote (id < offsetBefore) ja'
+      // foi executado - tipicamente um lote reentregue porque o boot anterior nao persistiu o offset.
+      // Ele avanca o cursor acima, mas NAO liga flag de comando de novo. O lote do first-poll
+      // (alignOnlyPoll_) segue a mesma regra de nao executar: ele so' alinha.
+      const bool isNew = updateIsNew(offsetBefore, id64);
+      const bool mayExecute = isNew && !alignOnlyPoll_;
 
       if (!haveId) {
          idMin = idMax = id64;
@@ -1198,9 +1202,10 @@ bool Telegram::processUpdates(const String &response) {
 
       // Diagnostic-only: shape of this update. Never prints the chat number, the message text,
       // any credential or the JSON body; the chat is reported only as MATCH/MISMATCH.
-      Serial.printf("[%lu] TG UPD ITEM n=%u id64=%lld fits_int32=%d message=%d chat_id=%d chat=%s text=%d\n",
+      Serial.printf("[%lu] TG UPD ITEM n=%u id64=%lld fits_int32=%d message=%d chat_id=%d chat=%s text=%d new=%d exec=%d\n",
                     static_cast<unsigned long>(millis()), static_cast<unsigned>(iterated), static_cast<long long>(id64), idFitsInt32 ? 1 : 0,
-                    hasMessage ? 1 : 0, hasChatId ? 1 : 0, onActiveChat ? "MATCH" : "MISMATCH", (text[0] != '\0') ? 1 : 0);
+                    hasMessage ? 1 : 0, hasChatId ? 1 : 0, onActiveChat ? "MATCH" : "MISMATCH", (text[0] != '\0') ? 1 : 0, isNew ? 1 : 0,
+                    mayExecute ? 1 : 0);
 
       ++iterated;
 
@@ -1233,6 +1238,16 @@ bool Telegram::processUpdates(const String &response) {
                                                                      : "NONE";
       Serial.printf("[%lu] TG UPD ITEM chat=MATCH class=%s\n", static_cast<unsigned long>(millis()), cmdName);
 
+      // Anti-replay / alinhamento (achado F38): comando de update ja' confirmado, ou de qualquer
+      // update do first-poll, NAO e' executado. O offset ja' avancou acima; so' a flag fica desligada.
+      if (!mayExecute) {
+         if (cmdClass != TgCommand::None) {
+            Serial.printf("[%lu] TG UPD ITEM comando ignorado (replay/alinhamento) class=%s id64=%lld\n",
+                          static_cast<unsigned long>(millis()), cmdName, static_cast<long long>(id64));
+         }
+         continue;
+      }
+
       switch (cmdClass) {
          case TgCommand::Reboot:
             rebootRequested_ = true;
@@ -1264,10 +1279,10 @@ bool Telegram::processUpdates(const String &response) {
    // Diagnostic-only: batch summary. `ignored` counts messages from the active chat that were not
    // a recognised command; offset_before/after exposes whether the functional offset moved at all.
    Serial.printf("[%lu] TG UPD RESULT received=%u processed=%u chat_match=%u commands=%u ignored=%u "
-                 "offset_before=%ld offset_after=%ld id_min=%lld id_max=%lld dur=%lums\n",
+                 "offset_before=%lld offset_after=%lld id_min=%lld id_max=%lld dur=%lums\n",
                  static_cast<unsigned long>(millis()), static_cast<unsigned>(batchCount), static_cast<unsigned>(iterated), static_cast<unsigned>(chatMatch),
-                 static_cast<unsigned>(commands), static_cast<unsigned>(chatMatch - commands), static_cast<long>(offsetBefore),
-                 static_cast<long>(updateOffset_), static_cast<long long>(idMin), static_cast<long long>(idMax),
+                 static_cast<unsigned>(commands), static_cast<unsigned>(chatMatch - commands), static_cast<long long>(offsetBefore),
+                 static_cast<long long>(updateOffset_), static_cast<long long>(idMin), static_cast<long long>(idMax),
                  static_cast<unsigned long>(millis() - diagStart));
 
    // O lote foi consumido: o offset reflete o que ja' foi processado.
@@ -1282,23 +1297,23 @@ bool Telegram::skipUnparseableBatch(const String &json) {
 
    if (deserializeJson(doc, json, DeserializationOption::Filter(filter))) {
       // Nem o documento minimo parseou: nada seguro a fazer com o offset (mante-lo e' a unica opcao).
-      Serial.printf("[%lu] TG UPD SKIP: contingencia nao parseou; offset mantido em %ld\n", static_cast<unsigned long>(millis()),
-                    static_cast<long>(updateOffset_));
+      Serial.printf("[%lu] TG UPD SKIP: contingencia nao parseou; offset mantido em %lld\n", static_cast<unsigned long>(millis()),
+                    static_cast<long long>(updateOffset_));
       return false;
    }
 
-   const int32_t next = maxUpdateOffset(doc["result"].as<JsonArray>());
+   const int64_t next = maxUpdateOffset(doc["result"].as<JsonArray>());
 
    if (next <= 0 || next <= updateOffset_) {
-      Serial.printf("[%lu] TG UPD SKIP: lote sem update_id aproveitavel; offset mantido em %ld\n", static_cast<unsigned long>(millis()),
-                    static_cast<long>(updateOffset_));
+      Serial.printf("[%lu] TG UPD SKIP: lote sem update_id aproveitavel; offset mantido em %lld\n", static_cast<unsigned long>(millis()),
+                    static_cast<long long>(updateOffset_));
       return false;
    }
 
    // Explicito no log: os comandos DESTE lote nao foram executados (o parse completo falhou). O que se
    // evita e' o canal ficar surdo ate' o Telegram expirar os updates.
-   Serial.printf("[%lu] TG UPD SKIP: lote descartado (parse completo falhou); offset %ld -> %ld; comandos do lote perdidos\n",
-                 static_cast<unsigned long>(millis()), static_cast<long>(updateOffset_), static_cast<long>(next));
+   Serial.printf("[%lu] TG UPD SKIP: lote descartado (parse completo falhou); offset %lld -> %lld; comandos do lote perdidos\n",
+                 static_cast<unsigned long>(millis()), static_cast<long long>(updateOffset_), static_cast<long long>(next));
 
    updateOffset_ = next;
    return true;
@@ -1326,6 +1341,11 @@ void Telegram::update(uint32_t now) {
 
    String query;
 
+   // Achado F38: o lote do first-poll SO' alinha o cursor (alignOnlyPoll_ so' vale nesta chamada) -
+   // nenhum comando dele e' executado, nem um /reboot antigo, que era o que `offset=-1` prometia
+   // evitar e o codigo nao fazia.
+   alignOnlyPoll_ = firstPoll_;
+
    if (firstPoll_) {
       // Ignore a stale backlog after a long offline period. The first poll
       // starts at the newest update so an old /reboot cannot unexpectedly
@@ -1339,8 +1359,8 @@ void Telegram::update(uint32_t now) {
 
    // Diagnostic-only: exactly what this poll sends (offset -1 is the first poll) and whether it
    // is the first poll. Never prints the token or the URL.
-   Serial.printf("[%lu] TG UPD REQUEST offset=%ld first=%d\n", static_cast<unsigned long>(millis()),
-                 static_cast<long>(firstPoll_ ? -1 : updateOffset_), firstPoll_ ? 1 : 0);
+   Serial.printf("[%lu] TG UPD REQUEST offset=%lld first=%d\n", static_cast<unsigned long>(millis()),
+                 static_cast<long long>(firstPoll_ ? -1 : updateOffset_), firstPoll_ ? 1 : 0);
 
    const uint32_t pollStartedMs = millis();
 
@@ -1415,6 +1435,6 @@ bool Telegram::commandStatusRequested() {
    return result;
 }
 
-int32_t Telegram::updateOffset() const {
+int64_t Telegram::updateOffset() const {
    return updateOffset_;
 }
