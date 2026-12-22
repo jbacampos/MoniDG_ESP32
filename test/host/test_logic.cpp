@@ -2271,6 +2271,23 @@ void testUpdateOffsetRules() {
    EXPECT(!updateIsNew(offset, 3000000000LL));
    EXPECT(!updateIsNew(offset, 3000000001LL));
    EXPECT(updateIsNew(offset, 3000000002LL));
+
+   // offsetRealignCandidate (achado F39): offset restaurado a frente do stream (outro bot) realinha.
+   EXPECT(offsetRealignCandidate(406423264LL, 254443135LL) == 254443136LL); // caso medido na bancada
+   EXPECT(offsetRealignCandidate(1000, 999) == 0);   // replay normal do mesmo bot: max+1 == restaurado
+   EXPECT(offsetRealignCandidate(1000, 1000) == 0);
+   EXPECT(offsetRealignCandidate(1000, 1500) == 0);
+   EXPECT(offsetRealignCandidate(0, 100) == 0);      // nada restaurado: nada a realinhar
+   EXPECT(offsetRealignCandidate(1000, 0) == 0);
+   EXPECT(offsetRealignCandidate(1000, INT64_MAX) == 0);
+
+   // Sequencia F39 (como o firmware usa): o offsetBefore do lote e' capturado DEPOIS do
+   // realinhamento para max+1; o comando do lote entao executa uma vez e o cursor fica em max+1.
+   const int64_t realigned = offsetRealignCandidate(406423264LL, 254443135LL);
+   EXPECT(realigned == 254443136LL);
+   EXPECT(updateIsNew(realigned, 254443136LL));
+   EXPECT(updateOffsetAdvance(realigned, 254443135LL) == realigned);
+   EXPECT(!updateIsNew(updateOffsetAdvance(realigned, 254443135LL), 254443135LL));
 }
 #endif
 

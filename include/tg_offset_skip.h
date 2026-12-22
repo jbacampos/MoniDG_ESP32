@@ -16,6 +16,14 @@
 // updateOffsetAdvance() (avanco monotono sem teto de 32 bits) e updateIsNew() (anti-replay: um update
 // so' executa comando se ainda nao estava confirmado no inicio do lote).
 //
+// Achado F39 (22/12/2026, bancada): o episodio NAO era o teto de 32 bits - o Serial mostrou
+// `fits_int32=1` e offset restaurado 406423264 contra um lote com id64=254443135 (stream de outro
+// bot/token). O cursor monotonico nunca descia ate' a fila daquele bot e o anti-replay descartava o
+// lote em todo poll: canal mudo permanente. offsetRealignCandidate() realinha o cursor na primeira
+// leva quando o maior id do lote ainda termina antes do offset restaurado (no replay normal do
+// mesmo bot, max+1 == offset restaurado e a regra nao dispara). A parte de 64 bits da F38 fica
+// como endurecimento inofensivo.
+//
 // Fica num header proprio (e nao em tg_updates.h) porque tg_updates.h e' a copia da origem descrita em
 // docs/TRACEABILITY.md: a parte nova nao pode alterar aquele arquivo. Puro e host-testavel, como o
 // resto: as capacidades e a forma do filtro sao as do firmware real, nao uma copia do teste.
@@ -66,6 +74,21 @@ inline bool updateIsNew(int64_t offsetBeforeBatch, int64_t updateId) {
    }
 
    return updateId >= offsetBeforeBatch;
+}
+
+// Realinhamento do cursor (achado F39): devolve o offset realinhado (`batchMaxId + 1`) quando o
+// maior update_id do lote ainda termina ANTES do offset restaurado, ou 0 quando nao ha' o que
+// realinhar. E' o caso de um offset herdado de outro bot/token (streams independentes): sem isto
+// o avanco monotono nunca alcanca a fila do bot atual e o canal fica mudo para sempre. No replay
+// normal do mesmo bot o lote termina em max+1 == offset restaurado (gap 0) e a regra nao dispara.
+inline int64_t offsetRealignCandidate(int64_t restoredOffset, int64_t batchMaxId) {
+   if (restoredOffset <= 0 || batchMaxId <= 0 || batchMaxId >= INT64_MAX) {
+      return 0;
+   }
+
+   const int64_t next = batchMaxId + 1;
+
+   return (next < restoredOffset) ? next : 0;
 }
 
 // Proximo offset (`update_id + 1`) do item mais novo do lote, ou 0 quando nenhum id e' aproveitavel.

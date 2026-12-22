@@ -502,6 +502,8 @@ bool Telegram::begin(int64_t restoredUpdateOffset) {
    // /reboot that restarted the device) and the command would loop forever.
    firstPoll_ = (updateOffset_ == 0);
    alignOnlyPoll_ = false;
+   restoredOffset_ = (updateOffset_ > 0) ? updateOffset_ : 0;
+   realignArmed_ = (restoredOffset_ > 0);
    rebootRequested_ = false;
    otaRequested_ = false;
    otaForceRequested_ = false;
@@ -1149,6 +1151,37 @@ bool Telegram::processUpdates(const String &response) {
 
    JsonArray results = doc["result"].as<JsonArray>();
 
+   // Achado F39: realinhamento do cursor pos-boot. Se o offset RESTAURADO estava a frente do stream
+   // do bot atual (herdado de outro bot/token na troca de ambiente), o lote inteiro termina antes
+   // dele e o avanco monotono nunca alcanca a fila: canal mudo permanente (medido na bancada em
+   // 22/12/2026: offset=406423264 contra id64=254443135). No primeiro lote com ids apos o boot, o
+   // cursor realinha para max+1 e o lote volta a ser executavel. No replay normal do MESMO bot o
+   // lote termina em max+1 == offset restaurado e a regra nao dispara (anti-replay intacto).
+   if (realignArmed_) {
+      int64_t batchMaxId = 0;
+
+      for (JsonObject upd : results) {
+         const int64_t updId = upd["update_id"].as<int64_t>();
+
+         if (updId > batchMaxId) {
+            batchMaxId = updId;
+         }
+      }
+
+      if (batchMaxId > 0) {
+         const int64_t realigned = offsetRealignCandidate(restoredOffset_, batchMaxId);
+
+         if (realigned > 0) {
+            Serial.printf("[%lu] TG UPD REALIGN: offset restaurado %lld a frente do lote (max=%lld); cursor realinhado para %lld\n",
+                          static_cast<unsigned long>(millis()), static_cast<long long>(restoredOffset_),
+                          static_cast<long long>(batchMaxId), static_cast<long long>(realigned));
+            updateOffset_ = realigned;
+         }
+
+         realignArmed_ = false;
+      }
+   }
+
    // Diagnostic-only counters for this batch (no behavioural effect).
    const size_t batchCount = results.size();
    uint32_t iterated = 0;
@@ -1305,6 +1338,20 @@ bool Telegram::skipUnparseableBatch(const String &json) {
    const int64_t next = maxUpdateOffset(doc["result"].as<JsonArray>());
 
    if (next <= 0 || next <= updateOffset_) {
+      // Achado F39: a contingencia tambem realinha quando o lote inteiro termina antes do offset
+      // restaurado (offset de outro bot). Sem isto, um lote longo que nao cabe no documento manteria
+      // o canal mudo mesmo com o realinhamento do caminho normal.
+      const int64_t realigned = realignArmed_ ? offsetRealignCandidate(restoredOffset_, next - 1) : 0;
+
+      if (realigned > 0) {
+         Serial.printf("[%lu] TG UPD SKIP REALIGN: lote termina em %lld, antes do offset restaurado %lld; cursor realinhado para %lld; comandos do lote perdidos\n",
+                       static_cast<unsigned long>(millis()), static_cast<long long>(next - 1),
+                       static_cast<long long>(restoredOffset_), static_cast<long long>(realigned));
+         updateOffset_ = realigned;
+         realignArmed_ = false;
+         return true;
+      }
+
       Serial.printf("[%lu] TG UPD SKIP: lote sem update_id aproveitavel; offset mantido em %lld\n", static_cast<unsigned long>(millis()),
                     static_cast<long long>(updateOffset_));
       return false;

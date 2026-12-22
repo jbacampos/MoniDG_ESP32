@@ -19,6 +19,7 @@
 #include "input_monitor.h"
 #include "led_indicators.h"
 #include "ota.h"
+#include "ota_version.h"
 #include "session_lifecycle.h"
 #include "state_store.h"
 #include "status_msg.h"
@@ -1290,7 +1291,10 @@ void handleTelegramCommands(uint32_t now) {
       // Falha de escrita: loga e segue - o anti-replay em RAM ja' impede a repeticao nesta sessao.
       const int64_t polledOffset = telegram.updateOffset();
 
-      if (polledOffset > persisted.tgUpdateOffset64) {
+      // Achado F39: `!=` (e nao `>`) porque o realinhamento pos-boot pode BAIXAR o cursor de proposito
+      // (offset restaurado a frente do stream do bot atual); sem gravar a descida, o proximo boot
+      // restauraria o offset errado de novo.
+      if (polledOffset != persisted.tgUpdateOffset64) {
          const int64_t previousOffset = persisted.tgUpdateOffset64;
 
          persisted.tgUpdateOffset64 = polledOffset;
@@ -1414,8 +1418,26 @@ void handleTelegramCommands(uint32_t now) {
             telegram.sendText(String("Forçado, mas a versão publicada (") + remoteVersion +
                               ") não é uma versão válida. Nada foi instalado.");
          } else {
-            Serial.printf("OTA: ja atualizado (instalada=%s remota=%s)\n", FIRMWARE_VERSION, remoteVersion.c_str());
-            telegram.sendText(String("MoniDG já está atualizado.\nVersão: ") + FIRMWARE_VERSION);
+            // Mesmo molde do /ota force (duas versoes na resposta), distinguindo IGUAL de INFERIOR
+            // - e sem prometer atualizacao quando a publicada e' invalida/rascunho/pre-lancamento.
+            ota_version::Semver publishedSemver;
+            ota_version::Semver installedSemver;
+
+            if (!ota_version::parse(remoteVersion.c_str(), publishedSemver)) {
+               Serial.printf("OTA: publicada nao instalavel (instalada=%s remota=\"%s\")\n", FIRMWARE_VERSION, remoteVersion.c_str());
+               telegram.sendText(String("A versão publicada (") + remoteVersion +
+                                 ") não é instalável (rascunho, pré-lançamento ou versão inválida). Nada foi instalado.\nVersão instalada: " +
+                                 FIRMWARE_VERSION);
+            } else if (ota_version::parse(FIRMWARE_VERSION, installedSemver) &&
+                       ota_version::compare(publishedSemver, installedSemver) < 0) {
+               Serial.printf("OTA: publicada anterior (instalada=%s remota=%s)\n", FIRMWARE_VERSION, remoteVersion.c_str());
+               telegram.sendText(String("MoniDG já está atualizado. A versão publicada é anterior à instalada.\nVersão instalada: ") +
+                                 FIRMWARE_VERSION + "\nVersão publicada no GitHub: " + remoteVersion);
+            } else {
+               Serial.printf("OTA: ja atualizado (instalada=%s remota=%s)\n", FIRMWARE_VERSION, remoteVersion.c_str());
+               telegram.sendText(String("MoniDG já está atualizado.\nVersão instalada: ") + FIRMWARE_VERSION +
+                                 "\nVersão publicada no GitHub: " + remoteVersion);
+            }
          }
       } else {
          Serial.printf("OTA: %s %s (instalada %s); pedido a persistir\n", otaForce ? "reinstalando" : "nova versao", remoteVersion.c_str(),

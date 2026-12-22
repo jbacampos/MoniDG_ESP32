@@ -992,6 +992,7 @@ forma duravel. Dois defeitos combinados:
 3. `/reboot`: reinicia **uma vez** e nao repete; `/ota` ja'-atualizado: idem, sem rajada.
 4. Troca `TEST_MODE`: sem rajada de replay (o first-poll so' alinha); Serial `TG UPD ITEM comando ignorado (replay/alinhamento)` se algum lote antigo aparecer.
 5. Em campo (bot de producao): na primeira subida da 2.1.3 o lote travado pode executar **mais uma vez** (ainda nao confirmado) - esperado; a partir dai o cursor avancou e persistiu, e o loop acaba. Upload por USB (`dist\MoniDG.bin`): `/ota` e `/reboot` estao atras do lote travado e nao destravam o aparelho.
+6. **CORRECAO (bancada, ver secao 29)**: a hipotese do teto INT32 abaixo **nao** era a causa em campo - o Serial mostrou `fits_int32=1` e offset restaurado a frente do stream. A 2.1.3 parou o loop mas deixou o canal mudo; a correcao e' a F39 (2.1.4).
 
 
 
@@ -1001,3 +1002,51 @@ forma duravel. Dois defeitos combinados:
 
 
 
+
+
+---
+
+## 29. Canal mudo apos a 2.1.3 - offset restaurado a frente do stream (22/12/2026) - achado F39
+
+Serial de bancada (placa trazida do campo):
+
+``text
+[20005] TG UPD REQUEST offset=406423264 first=0
+[22068] TG UPD ITEM n=0 id64=254443135 fits_int32=1 ... new=0 exec=0
+[22078] TG UPD ITEM comando ignorado (replay/alinhamento) class=STATUS id64=254443135
+[22089] TG UPD RESULT received=1 ... offset_before=406423264 offset_after=406423264
+``
+
+**Correcao da hipotese da F38**: o lote loopava com its_int32=1 (254M < 2,147G) - o teto de 32 bits **nao** era a causa em campo, embora o endurecimento para 64 bits seja inofensivo. A causa foi o offset persistido pertencer a **outro bot/token** (406423264, stream independente - troca de ambiente 2.1.1 TEST->PROD com fence, e/ou token de producao corrigido em b0db097, sem o zero do offset subir junto): o cursor monotonico nunca descia ate' a fila do bot atual e, na 2.1.2, o mesmo lote (/s+/ota) era reexecutado a cada poll porque o offset nunca avancava *neste* stream; na 2.1.3 o anti-replay trocou o loop por descarte permanente (canal mudo).
+
+| Item | Como ficou (2.1.4) |
+|---|---|
+| Regra pura | offsetRealignCandidate(restored, batchMaxId) em include/tg_offset_skip.h: devolve max+1 quando o lote inteiro termina **antes** do offset restaurado; 0 nos demais casos (replay normal do mesmo bot termina em max+1 == restaurado e nao dispara) |
+| Realinhamento | Telegram::begin() arma a trava com o offset restaurado; o primeiro lote com ids apos o boot realinha o cursor (log TG UPD REALIGN) e volta a executar normalmente. A contingencia F26 realinha do mesmo jeito (TG UPD SKIP REALIGN, comandos do lote perdidos) |
+| Persistencia descendente | handleTelegramCommands() grava tambem quando o cursor **desce** no realinhamento (!= em vez de >), senao o boot seguinte restauraria o offset errado de novo |
+| Intocado | Anti-replay da F38, first-poll so'-alinhamento, layout persistido (1656 B) e o endurecimento de 64 bits |
+| Harness | offsetRealignCandidate no caso medido (406423264 x 254443135 -> 254443136), replay normal (gap 0 nao dispara) e sequencia realinha->executa-uma-vez; suite completa no build abaixo |
+| Build | SUCCESS, 0 warnings; versao **2.1.4** |
+
+**Roteiro de bancada (o que observar)**
+
+1. Subir com o state.bin atual (offset 406423264 herdado): primeiro poll mostra TG UPD REALIGN e o /s pendente responde **uma vez**; polls seguintes offset=254443136..., sem repeticao.
+2. /s duas vezes apos o realinhamento: duas respostas, nenhuma repeticao.
+3. Replay normal (sem troca de bot): comando ignorado (replay/alinhamento) continua segurando lote reentregue - nao confundir com a F39.
+
+
+---
+
+## 30. Resposta do /ota simples com as duas versoes (22/12/2026)
+
+Pedido de produto: o /ota simples deve informar a versao instalada E a publicada, como o /ota force, quando a publicada e' igual ou inferior. Antes respondia so' a instalada ('MoniDG ja' esta' atualizado. Versao: X'), o que nao dizia se a publicada era igual ou mais antiga.
+
+| Caso (tag valida) | Resposta (2.1.4) |
+|---|---|
+| Publicada igual a instalada | `MoniDG ja' esta' atualizado.` + `Versao instalada: X` + `Versao publicada no GitHub: Y` |
+| Publicada inferior a instalada | `MoniDG ja' esta' atualizado. A versao publicada e' anterior a instalada.` + as duas versoes |
+| Publicada invalida/rascunho/pre-lancamento | `A versao publicada (Y) nao e' instalavel ...` + `Versao instalada: X` (mesma frase do /ota force) |
+
+A distincao usa as funcoes puras ja' existentes (ota_version::parse/compare, cobertas no harness); include/ota_version.h passou a ser incluido direto por src/main.cpp. Build SUCCESS, 0 warnings, Flash 1.076.721 B (68,5%).
+
+**Roteiro de bancada:** com a placa na mesma versao da release publicada, /ota deve responder com as duas versoes iguais; force continua reinstalando (ver Fase 6).

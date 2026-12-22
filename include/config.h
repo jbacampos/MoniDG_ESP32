@@ -98,7 +98,7 @@ constexpr uint32_t WIFI_RETRY_MS = 10000;
 // identidade da origem, para que o log de bancada seja comparavel ao do ESP8266.
 // -----------------------------------------------------------------------------
 
-constexpr char FIRMWARE_VERSION[] = "2.1.3";
+constexpr char FIRMWARE_VERSION[] = "2.1.4";
 constexpr char DEVICE_ID[] = "DG-01";
 
 // -----------------------------------------------------------------------------

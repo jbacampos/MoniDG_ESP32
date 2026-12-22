@@ -135,6 +135,12 @@ private:
    // nenhuma de comando (achado F38). Antes, o update mais recente - possivelmente um /reboot
    // antigo - era EXECUTADO logo apos a troca de ambiente ou num dispositivo novo.
    bool alignOnlyPoll_ = false;
+   // Offset RESTAURADO no begin() (0 = nada restaurado) e a trava do realinhamento do achado F39:
+   // armada quando veio offset restaurado, ela e' avaliada no primeiro lote com ids apos o boot -
+   // se esse lote inteiro termina antes do offset restaurado, o cursor e' realinhado para max+1
+   // (o offset pertencia a outro bot/token e a fila atual nunca seria alcancada).
+   int64_t restoredOffset_ = 0;
+   bool realignArmed_ = false;
 
    bool rebootRequested_ = false;
    bool otaRequested_ = false;
