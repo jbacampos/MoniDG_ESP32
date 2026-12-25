@@ -9,7 +9,8 @@
 // Wi-Fi), o RETORNO sobrescrevia o instante da FALTA e o "coalescing" descartava os dois: o operador
 // nao recebia nada no chat, mesmo o ThingsBoard tendo o par completo no historico.
 //
-// Esta fila guarda DIRECAO e INSTANTE de cada evento, em duas posicoes:
+// Esta fila guarda DIRECAO, INSTANTE e (desde o achado F40) o SNAPSHOT DO ESTADO de cada evento,
+// em duas posicoes:
 //   - a primeira e' o proximo aviso a ser enviado (pending/pendingRede/pendingTs);
 //   - a segunda segura o evento seguinte (second/secondRede/secondTs), para que o par FALTA+RETORNO
 //     nunca se cancele;
@@ -24,9 +25,13 @@ struct TgEventQueue {
    bool pending = false;      // ha evento na primeira posicao
    bool pendingRede = false;  // direcao do evento 1 (true = RETORNO)
    Timestamp pendingTs{};     // instante do evento 1
+   bool pendingPowerValid = false; // o snapshot do evento 1 existe (F40; false = imagem pre-2.1.6)
+   PowerState pendingPower{};      // estado CONGELADO na confirmacao do evento 1 (achado F40)
    bool second = false;       // ha evento na segunda posicao
    bool secondRede = false;   // direcao do evento 2
    Timestamp secondTs{};      // instante do evento 2
+   bool secondPowerValid = false; // o snapshot do evento 2 existe (F40)
+   PowerState secondPower{};      // estado CONGELADO na confirmacao do evento 2 (achado F40)
 
    // TRANSITORIO (nao e' persistido nem lido de PersistedState): true quando ESTE push descartou o evento
    // da segunda posicao, para o chamador registrar no Serial. readEventQueue() monta um struct novo a
@@ -35,13 +40,18 @@ struct TgEventQueue {
 };
 
 // Enfileira um evento confirmado. `rede` e' o valor de redeDisponivel NO INSTANTE do evento (true =
-// RETORNO). Mesma direcao do evento ainda nao entregue apenas atualiza o instante (coalescing de um
-// evento repetido, sem sentido mandar dois avisos iguais).
-inline TgEventQueue tgEventPush(TgEventQueue q, bool rede, const Timestamp &ts) {
+// RETORNO) e `eventPower` e' o estado composto CONGELADO nesse mesmo instante (achado F40: e' ele
+// que a faixa do aviso vai mostrar, e nao o estado do instante do envio - medido em 25/12/2026
+// 12:28, quando um "FALTOU LUZ!" atrasado saiu com a faixa da rede ja' de volta). Mesma direcao do
+// evento ainda nao entregue apenas atualiza instante e snapshot (coalescing de um evento repetido,
+// sem sentido mandar dois avisos iguais).
+inline TgEventQueue tgEventPush(TgEventQueue q, bool rede, const Timestamp &ts, const PowerState &eventPower) {
    if (!q.pending) {
       q.pending = true;
       q.pendingRede = rede;
       q.pendingTs = ts;
+      q.pendingPowerValid = true;
+      q.pendingPower = eventPower;
       return q;
    }
 
@@ -56,10 +66,14 @@ inline TgEventQueue tgEventPush(TgEventQueue q, bool rede, const Timestamp &ts) 
          q.second = false;
          q.secondRede = false;
          q.secondTs = Timestamp{};
+         q.secondPowerValid = false;
+         q.secondPower = PowerState{};
          q.droppedSecond = true;
       }
 
       q.pendingTs = ts;
+      q.pendingPowerValid = true;
+      q.pendingPower = eventPower;
       return q;
    }
 
@@ -67,24 +81,33 @@ inline TgEventQueue tgEventPush(TgEventQueue q, bool rede, const Timestamp &ts) 
    q.second = true;
    q.secondRede = rede;
    q.secondTs = ts;
+   q.secondPowerValid = true;
+   q.secondPower = eventPower;
    return q;
 }
 
-// Consome a posicao 1 depois de entregue. `deliveredRede` e' a direcao realmente enviada e
-// `currentRede` o estado atual: sem segundo evento, a posicao 1 e' re-armada quando o estado atual
-// ainda diverge do que foi entregue (reconciliacao do RETORNO que ficou sem aviso, sem evento novo).
-inline TgEventQueue tgEventPop(TgEventQueue q, bool deliveredRede, bool currentRede) {
+// Consome a posicao 1 depois de entregue. `deliveredRede` e' a direcao realmente enviada,
+// `currentRede`/`currentPower` o estado atual: sem segundo evento, a posicao 1 e' re-armada quando
+// o estado atual ainda diverge do que foi entregue (reconciliacao do RETORNO que ficou sem aviso,
+// sem evento novo), levando o snapshot do estado atual (achado F40).
+inline TgEventQueue tgEventPop(TgEventQueue q, bool deliveredRede, bool currentRede, const PowerState &currentPower) {
    if (q.second) {
       q.pending = true;
       q.pendingRede = q.secondRede;
       q.pendingTs = q.secondTs;
+      q.pendingPowerValid = q.secondPowerValid;
+      q.pendingPower = q.secondPower;
       q.second = false;
       q.secondRede = false;
       q.secondTs = Timestamp{};
+      q.secondPowerValid = false;
+      q.secondPower = PowerState{};
       return q;
    }
 
    q.pending = (deliveredRede != currentRede);
    q.pendingRede = currentRede;
+   q.pendingPowerValid = true;
+   q.pendingPower = currentPower;
    return q;
 }

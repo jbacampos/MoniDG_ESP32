@@ -759,40 +759,59 @@ void testTgEventQueue() {
    retTs.kind = TsKind::Epoch;
    retTs.value = 1015;
 
+   // Snapshots do achado F40: cada evento carrega o estado composto CONGELADO na sua confirmacao
+   // (a FALTA aqui ja' com o ATS assentado; o RETORNO com a rede de volta) - e' ele que a faixa do
+   // aviso mostra, mesmo que o estado atual mude antes de o texto sair.
+   const PowerState fallPower = makeState(false, false, true, false);
+   const PowerState retPower = makeState(true, true, false, false);
+
    // FALTA enfileirada.
-   TgEventQueue q = tgEventPush(TgEventQueue{}, false, fallTs);
+   TgEventQueue q = tgEventPush(TgEventQueue{}, false, fallTs, fallPower);
    EXPECT(q.pending);
    EXPECT(!q.pendingRede);
    EXPECT(!q.second);
    EXPECT(q.pendingTs.value == 1000);
+   EXPECT(q.pendingPowerValid);
+   EXPECT_STATE(q.pendingPower, false, false, true, false);
 
-   // RETORNO chega antes de o chat sair: a FALTA e' preservada e o RETORNO entra na segunda posicao.
-   q = tgEventPush(q, true, retTs);
+   // RETORNO chega antes de o chat sair: a FALTA e' preservada (com o snapshot dela) e o RETORNO
+   // entra na segunda posicao (com o snapshot dele).
+   q = tgEventPush(q, true, retTs, retPower);
    EXPECT(q.pending);
    EXPECT(!q.pendingRede);
    EXPECT(q.pendingTs.value == 1000);
+   EXPECT_STATE(q.pendingPower, false, false, true, false);
    EXPECT(q.second);
    EXPECT(q.secondRede);
    EXPECT(q.secondTs.value == 1015);
+   EXPECT(q.secondPowerValid);
+   EXPECT_STATE(q.secondPower, true, true, false, false);
 
-   // FALTA entregue: o RETORNO e' promovido e segue pendente.
-   q = tgEventPop(q, false, true);
+   // FALTA entregue: o RETORNO e' promovido e segue pendente, levando o snapshot dele.
+   q = tgEventPop(q, false, true, retPower);
    EXPECT(q.pending);
    EXPECT(q.pendingRede);
    EXPECT(q.pendingTs.value == 1015);
+   EXPECT(q.pendingPowerValid);
+   EXPECT_STATE(q.pendingPower, true, true, false, false);
    EXPECT(!q.second);
+   EXPECT(!q.secondPowerValid);
 
    // RETORNO entregue: nada pendente (o estado bate com o que foi entregue).
-   q = tgEventPop(q, true, true);
+   q = tgEventPop(q, true, true, retPower);
    EXPECT(!q.pending);
    EXPECT(!q.second);
 
-   // Repeticao da MESMA direcao antes de entregar: coalesce (nao empilha dois avisos iguais).
+   // Repeticao da MESMA direcao antes de entregar: coalesce (nao empilha dois avisos iguais) e o
+   // snapshot acompanha o evento mais recente (achado F40).
    Timestamp fallTs2 = fallTs;
    fallTs2.value = 1005;
-   TgEventQueue same = tgEventPush(tgEventPush(TgEventQueue{}, false, fallTs), false, fallTs2);
+   const PowerState fallPower2 = makeState(false, false, false, true);
+   TgEventQueue same = tgEventPush(tgEventPush(TgEventQueue{}, false, fallTs, fallPower), false, fallTs2, fallPower2);
    EXPECT(!same.second);
    EXPECT(same.pendingTs.value == 1005);
+   EXPECT(same.pendingPowerValid);
+   EXPECT_STATE(same.pendingPower, false, false, false, true);
 
    // Terceiro evento alternado (FALTA t0, RETORNO t1, FALTA t2), achado F31: com duas posicoes, o evento
    // do MEIO e' descartado. Manter o par enviaria FALTA(t2) ANTES de RETORNO(t1) - fora de ordem, com
@@ -802,34 +821,52 @@ void testTgEventQueue() {
    fallTs3.value = 1099;
 
    q = TgEventQueue{};
-   q = tgEventPush(q, false, fallTs);
-   q = tgEventPush(q, true, retTs);
+   q = tgEventPush(q, false, fallTs, fallPower);
+   q = tgEventPush(q, true, retTs, retPower);
    EXPECT(!q.droppedSecond); // ainda e' um par normal
 
-   TgEventQueue third = tgEventPush(q, false, fallTs3);
+   TgEventQueue third = tgEventPush(q, false, fallTs3, fallPower2);
    EXPECT(third.pending);
    EXPECT(!third.pendingRede);
    EXPECT(third.pendingTs.value == 1099); // instante mais recente
+   EXPECT_STATE(third.pendingPower, false, false, false, true); // snapshot do evento mais novo
    EXPECT(!third.second);                 // o RETORNO do meio saiu
+   EXPECT(!third.secondPowerValid);       // ...e o snapshot dele junto
    EXPECT(third.droppedSecond);           // e o descarte e' reportado
 
    // Espelho do mesmo caso (RETORNO t0, FALTA t1, RETORNO t2): idem, fecha em RETORNO(t2).
    Timestamp retTs3 = retTs;
    retTs3.value = 1105;
-   TgEventQueue mirror = tgEventPush(tgEventPush(tgEventPush(TgEventQueue{}, true, retTs), false, fallTs2), true, retTs3);
+   TgEventQueue mirror =
+      tgEventPush(tgEventPush(tgEventPush(TgEventQueue{}, true, retTs, retPower), false, fallTs2, fallPower), true, retTs3, retPower);
    EXPECT(mirror.pending);
    EXPECT(mirror.pendingRede);
    EXPECT(mirror.pendingTs.value == 1105);
+   EXPECT_STATE(mirror.pendingPower, true, true, false, false);
    EXPECT(!mirror.second);
    EXPECT(mirror.droppedSecond);
 
    // Reconciliacao: sem segundo evento e com o estado divergente do entregue, a posicao 1 e' re-armada
-   // na direcao do estado (o RETORNO que ficou sem aviso).
-   TgEventQueue r = tgEventPush(TgEventQueue{}, false, fallTs);
-   r = tgEventPop(r, false, true);
+   // na direcao do estado (o RETORNO que ficou sem aviso), com o snapshot do estado atual (F40).
+   TgEventQueue r = tgEventPush(TgEventQueue{}, false, fallTs, fallPower);
+   r = tgEventPop(r, false, true, retPower);
    EXPECT(r.pending);
    EXPECT(r.pendingRede);
+   EXPECT(r.pendingPowerValid);
+   EXPECT_STATE(r.pendingPower, true, true, false, false);
    EXPECT(!r.second);
+
+   // Regressao do achado F40 (medido em 25/12/2026 12:28): a FALTA e' confirmada com a rede em 0 e
+   // o RETORNO entra na fila ANTES de o texto da FALTA sair. A faixa do aviso da FALTA tem de
+   // continuar sendo o snapshot dela (rede=0), nunca o estado atual (rede=1) - era isso que
+   // pintava o "FALTOU LUZ!" com a faixa verde/azul da rede ja' restaurada.
+   TgEventQueue late = tgEventPush(TgEventQueue{}, false, fallTs, fallPower);
+   late = tgEventPush(late, true, retTs, retPower);
+   EXPECT(!late.pendingRede);
+   EXPECT(late.pendingPowerValid);
+   EXPECT_STATE(late.pendingPower, false, false, true, false); // a faixa da FALTA: rede=0
+   EXPECT(late.secondPowerValid);
+   EXPECT_STATE(late.secondPower, true, true, false, false); // a do RETORNO: rede=1
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1296,14 +1333,16 @@ void testVisualBand() {
 // introduced later start at their safe defaults. An unknown size is rejected.
 // ---------------------------------------------------------------------------------------------
 void testStateMigration() {
-   const size_t sizes[12] = {60, 68, 76, 84, 120, 636, 764, 776, 1244, 1248, 1636, 1644};
+   const size_t sizes[13] = {60, 68, 76, 84, 120, 636, 764, 776, 1244, 1248, 1636, 1644, 1656};
 
    // 1636 (1.7.9/1.8.0) + o instante da mudanca do estado atual (Timestamp, 8 B) = 1644 (2.0.x..2.1.2).
    // Achado F38 (2.1.3): + o offset do Telegram em 64 bits no fim = 1644 + 4 de pad de alinhamento
    // do int64 + 8 = 1656.
-   EXPECT(sizeof(PersistedState) == 1656);
+   // Achado F40 (2.1.6): + os snapshots por evento da fila de avisos (2 x (bool + PowerState), um
+   // par por posicao da fila) = 1672 no host e no alvo (medido: 1672 B nos dois).
+   EXPECT(sizeof(PersistedState) == 1672);
 
-   for (size_t s = 0; s < 12; ++s) {
+   for (size_t s = 0; s < 13; ++s) {
       const size_t size = sizes[s];
       const int fixtureFailures = failures;
 
@@ -1387,9 +1426,12 @@ void testStateMigration() {
          EXPECT(!m.otaRequested);
       }
 
-      // Offset de 64 bits (achado F38, apendice depois de 1644): nenhum prefixo historico tem o
-      // campo; a PONTE do adopt() copia o legado int32 quando ele existe (>= 68 B).
-      if (size >= 68) {
+      // Offset de 64 bits (achado F38, apendice depois de 1644): os prefixos ate' 1644 nao tem o
+      // campo e a PONTE do adopt() copia o legado int32 quando ele existe (>= 68 B); a imagem de
+      // 1656 B (2.1.3..2.1.5) JA' tem o campo de 64 bits e ele nunca e' sobrescrito pela ponte.
+      if (size == 1656) {
+         EXPECT(m.tgUpdateOffset64 == 3000000001LL);
+      } else if (size >= 68) {
          EXPECT(m.tgUpdateOffset64 == 999);
       } else {
          EXPECT(m.tgUpdateOffset64 == 0);
@@ -1476,6 +1518,13 @@ void testStateMigration() {
          EXPECT(m.powerSince.value == 0);
       }
 
+      // Snapshots por evento da fila de avisos (achado F40, apendice depois de 1656): nenhum prefixo
+      // historico tem os campos, entao nascem INVALIDOS - um evento pendente herdado cai para o
+      // estado atual (comportamento pre-F40) em vez de publicar um snapshot zerado/inventado.
+      EXPECT(!m.tgPendingPowerValid);
+      EXPECT(!m.tgPending2PowerValid);
+      EXPECT(!m.tgPending2);
+
       printf("  migracao %3u B -> %u B: %s\n", static_cast<unsigned>(size), static_cast<unsigned>(sizeof(PersistedState)),
              (failures == fixtureFailures) ? "OK" : "FALHOU");
    }
@@ -1498,6 +1547,24 @@ void testStateMigration() {
       EXPECT(StateMigration::adopt(reinterpret_cast<const uint8_t *>(&full), sizeof(PersistedState), m));
       EXPECT(m.tgUpdateOffset64 == 3000000001LL);
       EXPECT(StateMigration::effectiveUpdateOffset(m) == 3000000001LL);
+   }
+
+   // Imagem ATUAL (1672 B, achado F40): os snapshots por evento sao preservados quando validos.
+   {
+      PersistedState full{};
+      full.tgPending = true;
+      full.tgPendingPowerValid = true;
+      full.tgPendingPower = makeState(false, false, true, false);
+      full.tgPending2 = true;
+      full.tgPending2PowerValid = true;
+      full.tgPending2Power = makeState(true, true, false, false);
+
+      PersistedState m{};
+      EXPECT(StateMigration::adopt(reinterpret_cast<const uint8_t *>(&full), sizeof(PersistedState), m));
+      EXPECT(m.tgPendingPowerValid);
+      EXPECT_STATE(m.tgPendingPower, false, false, true, false);
+      EXPECT(m.tgPending2PowerValid);
+      EXPECT_STATE(m.tgPending2Power, true, true, false, false);
    }
 
    // effectiveUpdateOffset: 64 bits vence quando avancou; senao o legado; zero quando nada foi visto.

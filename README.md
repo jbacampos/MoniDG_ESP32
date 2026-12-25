@@ -313,6 +313,11 @@ mostram um estado que o firmware não considerou real.
 - O aviso sai como **sticker + mensagem** e a **linha de estado dos LEDs vem sempre depois**: a linha
   silenciosa espera a carencia de 15 s e a sequencia terminar, senao o espelho aparecia no chat antes do
   "FALTOU LUZ!" (corrigido na **1.7.6**, `visualHoldPending()` em `include/tg_maint.h`).
+- A faixa de LEDs **dentro** do aviso mostra o **snapshot do evento** (2.1.6, achado F40): o estado
+  congelado na confirmação — fim da carência para a FALTA, instante da volta para o RETORNO. Se a rede
+  voltar enquanto o aviso está saindo, o "FALTOU LUZ!" mantém `rede=0` na faixa e o retorno vem no aviso
+  seguinte (antes, a faixa vinha do instante do envio e um aviso atrasado saía com a faixa da rede já
+  restaurada — medido em 25/12/2026 12:28).
 - O **RETORNO** publica quanto tempo a energia ficou fora (`⏳ Queda: 3d 20h 36m 59s`) e o texto
   simplificado que substitui o sticker apagado preserva a informacao
   (`💡Energia voltou em 09/12/2026 10:08, após 3d 20h 36m 59s`). Duracao impossivel de medir e' omitida,

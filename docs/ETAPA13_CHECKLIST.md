@@ -706,7 +706,7 @@ por transicao, com tres regras pedidas:
 | Publicacao da faixa | `serviceVisualNotice()` (main.cpp) sempre cria uma mensagem NOVA (`sendText`), com notificacao (`VISUAL_BAND_SILENT = false`). Nao existe mais edicao da faixa nem "mensagem-ancora" |
 | Estado mostrado | `persisted.power` (o ultimo estado confirmado) no instante do envio. A fila visual passou a ser so' o **sinal** de que houve mudanca - o snapshot guardado nela continua sendo o do instante da transicao (historico e ordem cronologica), mas nao e' mais o que se publica |
 | Coalescencia | `visualBandQuietElapsed()` (novo, puro, `include/tg_maint.h`): enquanto a ultima transicao entrou ha' menos de `VISUAL_BAND_COALESCE_MS` (2 s), a faixa espera - a rajada vira uma mensagem com o estado final e o grupo nao e' inundado (limite de 20 msg/min) |
-| Faixa do aviso | `withVisualBand(base, state_->power)` inalterado em forma, agora documentado como "estado do instante da composicao". O aviso de boot tambem continua terminando na faixa (`withBootBand`) |
+| Faixa do aviso | `withVisualBand(base, state_->power)` inalterado em forma, agora documentado como "estado do instante da composicao". O aviso de boot tambem continua terminando na faixa (`withBootBand`). **SUPERADO pelo achado F40 (secao 31): a faixa do aviso passou a ser o snapshot do EVENTO congelado na confirmacao - o estado do envio pintava um "FALTOU LUZ!" com a rede ja' de volta (25/12/2026)** |
 | Faixas anteriores | nao sao mais apagadas. `visualSupersededStandalone()` e `visualCarrierUsable()` (puros) foram REMOVIDOS junto com `adoptVisualCarrier`/`clearVisualCarrier`/`editVerdict` |
 | Exclusao herdada | `discardLegacyBandDeletion()` (main.cpp, chamado no `setup()`): um `visualDeletePendingId` de uma imagem 1.7.9 e' apenas **descartado**, com log (`faixa id=N mantida no chat ... exclusao pendente da 1.7.9 descartada`). Nada e' apagado |
 | Reducao dos 36 h | o texto simplificado continua substituindo o aviso e levando a faixa junto. O bloco que **republicava** o estado atual depois da reducao foi removido: republicar criaria uma mensagem (com notificacao) para um estado que nao mudou |
@@ -749,7 +749,7 @@ provadas nos ensaios acima. Fica registrado como pendencia de bancada longa.
 2. Cada transicao confirmada gera **uma mensagem nova** com a faixa e **notifica** o grupo
    (`TG: LEDs enviados ... id=N`), com a faixa anterior preservada logo acima.
 3. Duas transicoes em menos de 2 s: **uma** mensagem, com o estado final.
-4. Queda de ~40 s: `FALTOU LUZ!` + faixa (estados do instante do envio) na mesma bolha; soltar o jumper:
+4. Queda de ~40 s: `FALTOU LUZ!` + faixa (estados do instante do envio - **superado pelo F40/secao 31**: desde a 2.1.6 e' o snapshot do evento, congelado no fim da carencia) na mesma bolha; soltar o jumper:
    `A LUZ VOLTOU!` + `⏳ Queda:` + faixa, e a transicao seguinte publica **outra** mensagem de faixa.
 5. Forcar link ruim ate' um `transporte=AMBIGUO`: aparece o log `resposta AMBIGUA ... (nao sera repetida)` e
    **nenhuma** segunda faixa igual e' enviada.
@@ -1050,3 +1050,28 @@ Pedido de produto: o /ota simples deve informar a versao instalada E a publicada
 A distincao usa as funcoes puras ja' existentes (ota_version::parse/compare, cobertas no harness); include/ota_version.h passou a ser incluido direto por src/main.cpp. Build SUCCESS, 0 warnings, Flash 1.076.721 B (68,5%).
 
 **Roteiro de bancada:** com a placa na mesma versao da release publicada, /ota deve responder com as duas versoes iguais; force continua reinstalando (ver Fase 6).
+
+---
+
+## 31. A faixa do aviso mostrava o estado do ENVIO, nao o do evento (25/12/2026) - achado F40
+
+Medido no chat de producao em 25/12/2026 12:28, evento `25/12/2026 12:28`, texto entregue as 12:29:
+
+```text
+FALTOU LUZ!
+25/12/2026 12:28
+[verde][azul][branco][branco]        <- rede=1 alim_rede=1: a faixa do ESTADO RESTAURADO
+```
+
+| # | Achado | Como ficou |
+|---|---|---|
+| F40 | **A faixa DENTRO do aviso era composta de `state_->power` no instante do envio** (`withVisualBand(base, state_->power)` em `stepTextFall`/`stepTextRet`, regra F35/secao 20). A rede voltou entre a confirmacao da queda (fim da carencia) e o envio do texto (sticker, retries, Wi-Fi), o RETORNO entrou como segundo evento da fila (F11) e `persisted.power` ja' estava restaurado quando a faixa foi montada: o "FALTOU LUZ!" saiu narrando a queda com os LEDs da rede de volta. A direcao e o instante vinham do evento (corretos desde o F11); so' a faixa vinha do presente. Pior: `adoptVisualBand()` gravava esse estado como "publicado" e limpava a fila visual, apagando o sinal da transicao seguinte | **A faixa do aviso e' o SNAPSHOT DO EVENTO, congelado na confirmacao** e persistido junto da fila FALTA/RETORNO (duas posicoes, direcao+instante+snapshot): FALTA = `persisted.power` no fim da carencia (ATS ja' assentado); RETORNO = estado da transicao; reconstruido/reconciliado = estado observado ao armar. `startSequence()` captura o snapshot e `eventBandState()` o alimenta aos `stepText*`; o log ganhou `TG: snapshot evento valido=... rede=...`. A faixa AVULSA continua com `persisted.power` (estado atual) e agora ESPERA tambem com aviso enfileirado (nao so' em voo/fase), para nao inverter a ordem nem limpar a fila antes do aviso; `adoptVisualBand()` so' dispensa a fila visual quando a faixa publicada ja' e' o estado atual |
+
+| Item | Valor |
+|---|---|
+| Persistencia | `sizeof(PersistedState)` **1656 -> 1672 B** (no alvo e no host, medido): 4 pares `(bool validade, PowerState)` apendados no FIM; **1656 entra em `kLegacySizes[]`** - imagem pre-2.1.6 nasce com snapshots INVALIDOS e um evento pendente herdado cai para o estado atual (comportamento antigo, so' nessa transicao) |
+| Harness | `testTgEventQueue()` com snapshots em push/pop/coalescencia/F31/reconciliacao + regressao do episodio (FALTA com `rede=0` preservada apos o RETORNO entrar na fila) e migracao 13 tamanhos + imagem atual 1672 - **1341 verificacoes, 2 falhas** (as pre-existentes da secao 27; compilado aqui com o MSVC do BuildTools 2026, porque o clang desta maquina falha no STL e o MinGW do PlatformIO nao compila programa de host) |
+| Build | `SUCCESS`, 0 warnings, Flash 1.077.741 B (68,5%), RAM 52.384 B (16,0%); `dist\MoniDG.bin` 1.084.320 B (MD5 `694C7AD861A779FFC65FDB1E9EF58F31`) |
+| Versao | 2.1.6 |
+
+**A confirmar em placa:** (a) queda que volta DURANTE o envio do aviso: `FALTOU LUZ!` com `rede=0` na faixa, `A LUZ VOLTOU!` com `rede=1` em seguida, e nenhuma faixa avulsa entre os dois; (b) reboot entre o sticker e o texto: a faixa continua a do evento (Serial `snapshot evento valido=1`); (c) queda normal com ATS: a faixa da FALTA ja' traz offgrid/gerador (estado do fim da carencia), como antes.

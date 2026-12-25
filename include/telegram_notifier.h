@@ -17,12 +17,16 @@ public:
 
    void begin(Telegram *telegram, StateStore *store, PersistedState *state);
 
-   // A confirmed redeDisponivel transition during normal operation.
-   void onRedeTransition(const Timestamp &ts);
+   // A confirmed redeDisponivel transition during normal operation. `eventPower` is the composite
+   // state FROZEN at the confirmation instant (achado F40): for a FALTA it is persisted.power at the
+   // end of the grace window (ATS already settled); for a RETORNO, the transition's own state. It
+   // travels with the event so the band inside the notice shows the EVENT's state, never whatever
+   // the installation happens to be doing when the text is finally sent.
+   void onRedeTransition(const Timestamp &ts, const PowerState &eventPower);
 
    // A RETORNO reconstructed at boot (case C). The reboot rule has priority over
-   // the plain coalescing, so this is forced.
-   void onBootReturnReconstruction(const Timestamp &ts);
+   // the plain coalescing, so this is forced. `eventPower` is the state observed at this boot.
+   void onBootReturnReconstruction(const Timestamp &ts, const PowerState &eventPower);
 
    // Runs at most one delivery step when Telegram is reachable.
    void update();
@@ -68,6 +72,12 @@ private:
    PowerState publishedBand_{};
    bool publishedBandValid_ = false;
 
+   // Achado F40: snapshot do evento em curso, capturado no startSequence() (o texto pode sair
+   // minutos depois, ou depois de um reboot retomar a fase - nesse caso vem do campo persistido).
+   // RAM only: a fonte duravel e' PersistedState::tgPendingPower(+Valid).
+   PowerState eventPower_{};
+   bool eventPowerValid_ = false;
+
    // Retry gate, RAM only (a reboot resumes the persisted phase and retries immediately).
    // It keeps a failing step from being repeated on every loop pass: nextAttemptMillis_ is the
    // earliest instant the step may run again, stepAttempts_ counts the consecutive failures of
@@ -108,12 +118,18 @@ private:
    void retireStickerEvent(StickerEvent &slot, int32_t targetId, bool deleted);
 
    // Achado F35: o aviso FALTA/RETORNO e' publicado com a faixa dos LEDs no FIM (uma mensagem so').
-   // `s` e' o estado ATUAL no instante da composicao (state_->power), nunca o snapshot guardado no evento:
-   // uma queda detectada no segundo 0 e avisada no segundo 15 mostra os estados do segundo 15.
+   // Desde o achado F40, `s` e' o SNAPSHOT DO EVENTO (congelado na confirmacao e persistido com a
+   // fila), nunca o estado do instante do envio: uma rede que volta entre a confirmacao e o texto
+   // nao pode mais pintar um "FALTOU LUZ!" com a faixa da rede restaurada (medido em 25/12/2026).
    String withVisualBand(const String &base, const PowerState &s) const;
 
-   // A mensagem recem-publicada passa a ser a ULTIMA faixa do chat: descarta a fila visual (a faixa ja'
-   // mostra o estado atual), avisa `main.cpp` do estado publicado e guarda o id (DIAGNOSTICO).
+   // O snapshot do evento em curso (achado F40): o guardado na fila quando ele existe; o estado
+   // atual como FALLBACK para um evento herdado de uma imagem pre-2.1.6 (snapshot invalido).
+   PowerState eventBandState() const;
+
+   // A mensagem recem-publicada passa a ser a ULTIMA faixa do chat: avisa `main.cpp` do estado
+   // publicado e guarda o id (DIAGNOSTICO). A fila visual so' e' dispensada quando a faixa do aviso
+   // ja' mostra o estado ATUAL (achado F40); havendo estado mais novo, ela fica para a faixa avulsa.
    //
    // O espelho e a fila sao atualizados SEMPRE que o envio foi confirmado, mesmo que a resposta da API nao
    // tenha trazido o message_id. Sem isso uma faixa AVULSA igual a que acabou de sair no aviso seria

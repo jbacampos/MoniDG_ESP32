@@ -26,6 +26,11 @@ TgEventQueue readEventQueue(const PersistedState &s) {
    q.second = s.tgPending2;
    q.secondRede = s.tgPending2Rede;
    q.secondTs = s.tgPending2Ts;
+   // Achado F40: o snapshot do evento viaja junto (imagem pre-2.1.6 chega com validade false).
+   q.pendingPowerValid = s.tgPendingPowerValid;
+   q.pendingPower = s.tgPendingPower;
+   q.secondPowerValid = s.tgPending2PowerValid;
+   q.secondPower = s.tgPending2Power;
    return q;
 }
 
@@ -36,6 +41,10 @@ void writeEventQueue(const TgEventQueue &q, PersistedState &s) {
    s.tgPending2 = q.second;
    s.tgPending2Rede = q.secondRede;
    s.tgPending2Ts = q.secondTs;
+   s.tgPendingPowerValid = q.pendingPowerValid;
+   s.tgPendingPower = q.pendingPower;
+   s.tgPending2PowerValid = q.secondPowerValid;
+   s.tgPending2Power = q.secondPower;
 }
 
 // Preserved verbatim from the existing draft. Do not edit the contents.
@@ -100,7 +109,7 @@ void TelegramNotifier::save() {
    }
 }
 
-void TelegramNotifier::onRedeTransition(const Timestamp &ts) {
+void TelegramNotifier::onRedeTransition(const Timestamp &ts, const PowerState &eventPower) {
    if (state_ == nullptr) {
       return;
    }
@@ -108,8 +117,10 @@ void TelegramNotifier::onRedeTransition(const Timestamp &ts) {
    // Achado F11: a fila guarda a DIRECAO e o INSTANTE de cada evento. Antes o evento pendente era unico
    // e a direcao vinha do estado no momento do envio, entao uma FALTA e o RETORNO que aconteceram
    // inteiros dentro de uma indisponibilidade se cancelavam e nada aparecia no chat.
+   // Achado F40: junto vai tambem o SNAPSHOT DO ESTADO congelado na confirmacao - a faixa do aviso
+   // mostra o estado do EVENTO, nao o do envio (que pode ser minutos depois, ja' com a rede de volta).
    TgEventQueue q = readEventQueue(*state_);
-   q = tgEventPush(q, state_->power.redeDisponivel, ts);
+   q = tgEventPush(q, eventPower.redeDisponivel, ts, eventPower);
 
    if (q.droppedSecond) {
       // Explicito: um terceiro evento alternado nao cabe em duas posicoes e o do MEIO foi descartado para
@@ -124,18 +135,21 @@ void TelegramNotifier::onRedeTransition(const Timestamp &ts) {
    state_->tgForceNotify = false;
 }
 
-void TelegramNotifier::onBootReturnReconstruction(const Timestamp &ts) {
+void TelegramNotifier::onBootReturnReconstruction(const Timestamp &ts, const PowerState &eventPower) {
    if (state_ == nullptr) {
       return;
    }
 
    // O RETORNO reconstruido no boot tem prioridade sobre a coalescencia simples: ele toma a primeira
    // posicao e a segunda e' descartada (uma FALTA de uma sessao anterior ja nao tem ordem para sair
-   // depois do RETORNO; o ThingsBoard guarda o historico completo).
+   // depois do RETORNO; o ThingsBoard guarda o historico completo). O snapshot e' o estado observado
+   // neste boot (achado F40) - o mesmo que o aviso de boot publica na faixa.
    TgEventQueue q;
    q.pending = true;
    q.pendingRede = true;
    q.pendingTs = ts;
+   q.pendingPowerValid = true;
+   q.pendingPower = eventPower;
    writeEventQueue(q, *state_);
 
    state_->tgForceNotify = true;
@@ -216,6 +230,9 @@ void TelegramNotifier::update() {
    if (state_->tgPhase == TG_PHASE_NONE && !state_->tgPending) {
       state_->tgPending = true;
       state_->tgPendingRede = true;
+      // Achado F40: o RETORNO reconciliado nasce com o snapshot do estado atual.
+      state_->tgPendingPowerValid = true;
+      state_->tgPendingPower = state_->power;
       save();
    }
 
@@ -318,6 +335,14 @@ void TelegramNotifier::startSequence() {
    Serial.printf("[%lu] TG: timestamp evento kind=%d value=%lu\n", static_cast<unsigned long>(tStart), static_cast<int>(state_->tgTimestamp.kind),
                  static_cast<unsigned long>(state_->tgTimestamp.value));
 
+   // Achado F40: o snapshot do evento e' capturado AQUI (e persistido na fila), para o texto - que
+   // pode sair minutos depois, ou depois de um reboot retomar a fase - mostrar o estado do EVENTO.
+   eventPower_ = state_->tgPendingPower;
+   eventPowerValid_ = state_->tgPendingPowerValid;
+   Serial.printf("[%lu] TG: snapshot evento valido=%d rede=%d alim_rede=%d offgrid=%d gerador=%d\n", static_cast<unsigned long>(tStart),
+                 eventPowerValid_ ? 1 : 0, eventPower_.redeDisponivel ? 1 : 0, eventPower_.alimentacaoRede ? 1 : 0,
+                 eventPower_.alimentacaoOffgrid ? 1 : 0, eventPower_.alimentacaoGerador ? 1 : 0);
+
    pickIndices(retorno);
 
    state_->tgPhase = retorno ? TG_PHASE_SEND_RET : TG_PHASE_DEL_OLD;
@@ -342,7 +367,7 @@ void TelegramNotifier::finishSequence(bool deliveredValue) {
    // A fila decide o que ainda falta avisar: promove o segundo evento do par FALTA/RETORNO ou, sem ele,
    // reconcilia o estado atual (o mesmo criterio de antes, agora com a direcao explicita).
    TgEventQueue q = readEventQueue(*state_);
-   q = tgEventPop(q, deliveredValue, state_->power.redeDisponivel);
+   q = tgEventPop(q, deliveredValue, state_->power.redeDisponivel, state_->power);
    writeEventQueue(q, *state_);
 
    save();
@@ -373,6 +398,12 @@ void TelegramNotifier::abortSequence(const char *reason) {
    // esta recusando nao levaria a nada (o ThingsBoard guarda o par no historico).
    state_->tgPending = false;
    state_->tgPending2 = false;
+   // Achado F40: os snapshots morrem junto com a fila inteira.
+   state_->tgPendingPowerValid = false;
+   state_->tgPendingPower = PowerState{};
+   state_->tgPending2PowerValid = false;
+   state_->tgPending2Power = PowerState{};
+   eventPowerValid_ = false;
 
    save();
 }
@@ -540,14 +571,15 @@ void TelegramNotifier::stepTextFall() {
 
    Serial.printf("[%lu] TG: TEXT_FALL inicio\n", static_cast<unsigned long>(millis()));
 
-   // Achado F35: o texto do aviso leva a faixa de estado no FIM, na MESMA mensagem. A faixa e' composta
-   // AGORA (state_->power), com os estados do instante da composicao - e nao com o snapshot da queda, que
-   // pode ser 15 s mais velho (o aviso so' sai quando a carencia confirma). A mensagem e' uma so', portanto
-   // a faixa continua sendo a ultima coisa dita ao operador sem custar requisicao extra.
+   // Achado F35: o texto do aviso leva a faixa de estado no FIM, na MESMA mensagem.
+   // Achado F40: a faixa e' o SNAPSHOT DO EVENTO (congelado no startSequence a partir da fila
+   // persistida), nao o estado do envio - a rede pode ter voltado entre a confirmacao e este
+   // texto, e era exatamente isso que pintava um "FALTOU LUZ!" com a faixa da rede restaurada
+   // (medido em 25/12/2026 12:28). A mensagem continua sendo uma so', sem requisicao extra.
    const String base = buildMessage(false);
 
    int32_t textId = 0;
-   const bool ok = telegram_->sendText(withVisualBand(base, state_->power), textId);
+   const bool ok = telegram_->sendText(withVisualBand(base, eventBandState()), textId);
 
    Serial.printf("[%lu] TG: TEXT_FALL resultado=%s message_id=%ld duracao=%lums\n", static_cast<unsigned long>(millis()), ok ? "OK" : "FALHA",
                  static_cast<long>(textId), static_cast<unsigned long>(millis() - tText));
@@ -607,12 +639,14 @@ void TelegramNotifier::stepTextRet() {
    Serial.printf("[%lu] TG: TEXT_RET duracao da queda=%s\n", static_cast<unsigned long>(millis()), hasDuration ? duration : "desconhecida");
 
    // Achado F35: a faixa dos LEDs vai no FIM do texto do RETORNO (uma mensagem so'), inclusive com a
-   // duracao da queda antes dela. Como na FALTA, ela e' composta com o estado do INSTANTE do envio
-   // (state_->power), nao com o estado da queda.
+   // duracao da queda antes dela.
+   // Achado F40: como na FALTA, a faixa e' o SNAPSHOT DO EVENTO congelado na sua confirmacao (o
+   // instante da volta), nao o estado do envio - uma nova queda entre a volta e este texto nao
+   // pode mais pintar um "A LUZ VOLTOU!" com a faixa do apogao.
    const String base = buildMessage(true);
 
    int32_t textId = 0;
-   const bool ok = telegram_->sendText(withVisualBand(base, state_->power), textId);
+   const bool ok = telegram_->sendText(withVisualBand(base, eventBandState()), textId);
 
    Serial.printf("[%lu] TG: TEXT_RET resultado=%s message_id=%ld duracao=%lums\n", static_cast<unsigned long>(millis()), ok ? "OK" : "FALHA",
                  static_cast<long>(textId), static_cast<unsigned long>(millis() - tText));
@@ -694,6 +728,22 @@ String TelegramNotifier::withVisualBand(const String &base, const PowerState &s)
    return String(text);
 }
 
+// O estado que a faixa DESTE aviso publica (achado F40): o snapshot do evento capturado no
+// startSequence; sem ele (evento herdado de uma imagem pre-2.1.6, ou fase retomada sem o
+// startSequence ter rodado nesta sessao) o estado guardado na fila; e, em ultimo caso, o estado
+// atual - o comportamento antigo, so' para nao publicar uma faixa inventada.
+PowerState TelegramNotifier::eventBandState() const {
+   if (eventPowerValid_) {
+      return eventPower_;
+   }
+
+   if (state_->tgPendingPowerValid) {
+      return state_->tgPendingPower;
+   }
+
+   return state_->power;
+}
+
 void TelegramNotifier::adoptVisualBand(int32_t messageId) {
    // A faixa que este aviso publicou e' a ULTIMA linha do chat, independentemente de a resposta da API ter
    // trazido o message_id. Ele e' DIAGNOSTICO (nada e' editado nem apagado por causa dele), portanto uma
@@ -708,14 +758,19 @@ void TelegramNotifier::adoptVisualBand(int32_t messageId) {
       state_->lastVisualMessageId = messageId;
    }
 
-   // A faixa do aviso mostra o estado ATUAL (foi composta de state_->power ao enviar), portanto tudo o que
-   // estava esperando na fila e' mais VELHO do que o chat ja' mostra: publicar aquilo escreveria uma faixa
-   // com um estado que ja' passou (achado F36). O historico cronologico fica nos avisos e no ThingsBoard.
-   state_->visualQueue.clear();
+   // A faixa do aviso mostra o SNAPSHOT DO EVENTO (achado F40), que pode ser MAIS VELHO que o
+   // estado atual (a rede voltou enquanto o aviso saia). So' quando ela ja' mostra o estado atual
+   // e' que tudo o que esperava na fila visual esta' superado (achado F36) e a fila e' dispensada;
+   // havendo estado mais novo, a fila FICA: serviceVisualNotice() publica o estado atual como faixa
+   // avulsa logo depois desta sequencia - e o historico cronologico continua nos avisos e no TB.
+   const PowerState band = eventBandState();
+   if (samePowerState(band, state_->power)) {
+      state_->visualQueue.clear();
+   }
 
    // O espelho do chat em main.cpp precisa saber que a linha enviada foi esta (achado F36): sem isso uma
    // transicao que voltasse ao estado da faixa anterior seria descartada como duplicata.
-   publishedBand_ = state_->power;
+   publishedBand_ = band;
    publishedBandValid_ = true;
 }
 

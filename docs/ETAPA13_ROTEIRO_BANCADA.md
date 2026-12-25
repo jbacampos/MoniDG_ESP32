@@ -46,8 +46,11 @@ Test-Path "$env:TEMP\soak_e13.done" # True = ensaio terminou
 >   como historico; nada e' editado no lugar e nada e' apagado por causa de uma faixa nova;
 > - transicoes muito proximas (ex.: o offgrid desliga e 2 s depois o gerador entra) produzem **uma unica**
 >   faixa, com o estado final (janela `VISUAL_BAND_COALESCE_MS` = 2 s);
-> - a faixa do aviso FALTA/RETORNO (e a do aviso de boot) mostram os estados do **instante do envio**, nunca
->   os do instante da queda: uma queda detectada no segundo 0 e avisada no segundo 15 traz os LEDs do 15;
+> - a faixa do aviso FALTA/RETORNO mostra o **snapshot do evento** (desde a 2.1.6, achado F40): o estado
+>   congelado na CONFIRMACAO - fim da carencia para a FALTA (ATS ja' assentado), instante da volta para o
+>   RETORNO. Se a rede voltar enquanto o aviso esta' saindo, o "FALTOU LUZ!" continua com `rede=0` na faixa
+>   e o retorno vem no aviso seguinte (era o defeito medido em 25/12/2026: faixa verde/azul num aviso de
+>   queda); a faixa do aviso de boot continua sendo o estado do boot;
 > - a reducao dos 36 h continua substituindo o texto do aviso antigo e **leva junto a faixa que viajava nele**
 >   (o aviso antigo e' historico e pode perder a faixa; nada e' republicado);
 > - a retencao do aviso de boot (um aviso no chat) continua igual: o aviso do boot anterior e' apagado.
@@ -241,7 +244,8 @@ Com a captura aberta (`.\tools\captura_serial.cmd -Seconds 900 -Out "$env:TEMP\c
 | `/ota lixo` no chat | **nada acontece** (comando invalido; o Serial mostra `class=NONE`) |
 | Regressao do replay (F38/F39, 2.1.3+) | `/s` duas vezes -> 2 respostas e **nenhuma repeticao** nos 3 polls seguintes (~66 s); Serial `TG: offset persistido A -> B`. **Power-cycle logo apos um `/s`**: no boot seguinte o `/s` **nao** repete. `/reboot` reinicia uma vez so'. Se aparecer `TG UPD ITEM comando ignorado (replay/alinhamento)`, o anti-replay segurou um lote reentregue - anotar. **Offset de outro bot (F39)**: subir com offset herdado a frente do stream -> Serial `TG UPD REALIGN` no primeiro poll e o comando pendente responde uma vez |
 | Jumper GPIO25 -> 3V3 por **10 s** e soltar | **nada** no Telegram (carencia de 15 s) e nenhum LED de FALTA |
-| Jumper GPIO25 -> 3V3 por **40 s** | aviso **FALTA** com o **instante do inicio** (nao o do fim) e sticker de falta; a faixa dos LEDs vai **na MESMA mensagem** do aviso (1.8.0: com os estados do **momento do envio**) e a fila visual espera a sequencia (`TG: LEDs aguardando o aviso da queda`) |
+| Jumper GPIO25 -> 3V3 por **40 s** | aviso **FALTA** com o **instante do inicio** (nao o do fim) e sticker de falta; a faixa dos LEDs vai **na MESMA mensagem** do aviso (2.1.6/F40: com o **snapshot do evento**, congelado no fim da carencia) e a fila visual espera a sequencia (`TG: LEDs aguardando o aviso da queda`) |
+| Queda que volta **durante o envio** do aviso (F40, 2.1.6+) | `FALTOU LUZ!` com a faixa do **snapshot da queda** (`rede=0`, Serial `TG: snapshot evento valido=1 rede=0 ...` no `inicio FALTA`), `A LUZ VOLTOU!` com a faixa da volta em seguida e **nenhuma faixa avulsa entre os dois**; reboot entre o sticker e o texto nao troca a faixa (vem do campo persistido) |
 | Soltar o jumper | aviso **RETORNO** com a **duração da queda** (`⏳ Queda: 0m 40s`) e a faixa na mesma mensagem; a transicao seguinte tem de gerar uma **mensagem nova** com a faixa (`TG: LEDs enviados ... id=<novo>`, com notificacao) e o `espelho=` acompanha; `TG estado` mostra `fallSticker`/`retSticker` novos; depois do apagamento do sticker, o texto simplificado mantém a duração (`💡Energia voltou em ... após 0m 40s`) |
 | `/s` de novo | `Estado: ... rede=0` (ou o estado que o jumper representa) |
 

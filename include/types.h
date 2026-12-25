@@ -546,6 +546,21 @@ struct PersistedState {
    // Appended at the END to keep every earlier field offset: um state.bin de 2.1.2 (1644 B) e'
    // um prefixo exato deste layout (StateMigration::adopt faz a ponte a partir do legado int32).
    int64_t tgUpdateOffset64 = 0;
+
+   // --- Appended by firmware 2.1.6 (achado F40: snapshot de estado de cada evento) ---
+   //
+   // A faixa de LEDs DENTRO do aviso FALTA/RETORNO passou a mostrar o estado do EVENTO
+   // (congelado na confirmacao: fim da carencia para a FALTA, instante da transicao para o
+   // RETORNO), e nao mais o estado do instante do envio. Medido em 25/12/2026 12:28: a rede
+   // voltou entre a confirmacao da queda e o envio do texto, e o "FALTOU LUZ!" saiu com a
+   // faixa verde/azul da rede ja' restaurada. O par (PowerState + validade) viaja junto de
+   // tgPendingRede/tgTimestamp nas DUAS posicoes da fila (achado F11), para sobreviver ao
+   // reboot entre o sticker e o texto. Uma imagem anterior a 2.1.6 (inclusive a de 1656 B)
+   // nao tem os campos: nascem invalidos e o notificador cai para o estado atual.
+   bool tgPendingPowerValid = false;
+   PowerState tgPendingPower{};
+   bool tgPending2PowerValid = false;
+   PowerState tgPending2Power{};
 };
 
 // Reason of a boot/reboot. The CODE is the STABLE value published (as a NUMBER) to ThingsBoard

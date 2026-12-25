@@ -700,7 +700,10 @@ void serviceRedeFailGrace() {
    // redeFailState is the snapshot of the fall instant, taken before the ATS transferred the load;
    // redeFailStarted is that same instant. The two always describe the same moment.
    enqueue(redeFailState, persisted.redeFailStarted);
-   notifier.onRedeTransition(persisted.redeFailStarted);
+   // Achado F40: o snapshot que viaja com o evento e' o estado ATUAL (persisted.power, ja' com a
+   // transferencia do ATS assentada - e' a composicao que a faixa do aviso vai mostrar), nao o
+   // estado do instante da queda, que ainda estava com a carga sem fonte nenhuma.
+   notifier.onRedeTransition(persisted.redeFailStarted, persisted.power);
 
    // Inicio da janela cuja duracao o RETORNO publica ("Queda: 3d 20h 36m 59s"). Fica num campo
    // proprio porque redeFailStarted e' da logica da carencia e muda a cada queda detectada.
@@ -792,7 +795,8 @@ void handleTransition(const PowerState &current, const Timestamp &ts) {
       Serial.printf("[%lu] TG: TRANSICAO rede=%d ts kind=%s value=%u\n", static_cast<unsigned long>(millis()), current.redeDisponivel ? 1 : 0,
                     tsKindText(ts.kind), static_cast<unsigned>(ts.value));
 
-      notifier.onRedeTransition(ts);
+      // Achado F40: o snapshot do RETORNO e' o estado DESTA transicao (congelado na confirmacao).
+      notifier.onRedeTransition(ts, current);
    }
 
    saveState();
@@ -1080,7 +1084,8 @@ void reconcileBoot() {
 
    if (hasReconstruction) {
       enqueue(actual, reconstructed);
-      notifier.onBootReturnReconstruction(reconstructed);
+      // Achado F40: o snapshot do RETORNO reconstruido e' o estado observado neste boot.
+      notifier.onBootReturnReconstruction(reconstructed, actual);
    }
 
    if (actual.redeDisponivel) {
@@ -1134,6 +1139,11 @@ void resetCrossEnvironmentStore() {
    persisted.tgPending = false;
    persisted.tgPendingRede = false;
    persisted.tgPending2 = false;
+   // Achado F40: os snapshots por evento sao do ambiente abandonado, junto com a fila.
+   persisted.tgPendingPowerValid = false;
+   persisted.tgPendingPower = PowerState{};
+   persisted.tgPending2PowerValid = false;
+   persisted.tgPending2Power = PowerState{};
    persisted.tgNotifiedRede = false;
    persisted.tgForceNotify = false;
    persisted.tgPhase = TG_PHASE_NONE;
@@ -1983,6 +1993,16 @@ void serviceVisualNotice() {
    }
 
    visualHoldLogged = false;
+
+   // Achado F40: com um aviso FALTA/RETORNO ja' enfileirado (ainda nao iniciado, ou entre uma
+   // sequencia e outra), a faixa avulsa ESPERA. A faixa do aviso mostra o snapshot do EVENTO,
+   // mais velho que o estado atual quando a rede voltou durante o envio; publicar a avulsa antes
+   // dele inverte a ordem (o estado novo apareceria antes do aviso da queda que o explica) e,
+   // ao limpar a fila, apagaria o unico sinal de que o estado atual ainda nao foi mostrado.
+   // Um RETORNO forcado (reconstrucao no boot) nao entra aqui: a prioridade e' dele.
+   if (persisted.tgPending && !persisted.tgForceNotify) {
+      return;
+   }
 
    const VisualSendKind kind = visualNextSend(persisted.visualQueue.empty());
 
