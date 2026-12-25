@@ -54,6 +54,13 @@ Test-Path "$env:TEMP\soak_e13.done" # True = ensaio terminou
 > - a reducao dos 36 h continua substituindo o texto do aviso antigo e **leva junto a faixa que viajava nele**
 >   (o aviso antigo e' historico e pode perder a faixa; nada e' republicado);
 > - a retencao do aviso de boot (um aviso no chat) continua igual: o aviso do boot anterior e' apagado.
+> - **2.2.0 (achado F41)**: um so' bot, dois chats. O **grupo principal** recebe so' FALTA/RETORNO, a faixa
+>   de transicao e a reducao dos 36 h; o **chat ADMIN** (mesmo bot) recebe o aviso de boot e todas as
+>   respostas a comandos. Comando no grupo (qualquer membro, inclusive "/s@Bot") recebe so' a recusa
+>   "Este grupo nao aceita comandos administrativos" (uma por lote) e nao executa nada. Com o ADMIN
+>   igual ao principal ou nao configurado, vale o comportamento antigo (tudo no principal). Se o ADMIN
+>   falhar por destino (bot nao iniciado/bloqueado/removido), o Serial mostra `ADMIN INACESSIVEL` e o
+>   principal assume comandos e boot **ate' reiniciar**;
 >
 > O diagnostico `TG estado` **nao tem mais** a coluna `faixa=` (nao ha' mais mensagem-ancora); `espelho=` e
 > `visualMsg=` continuam, e `visualMsg` e' o id da ULTIMA faixa publicada. Se o chat ganhar uma faixa repetida

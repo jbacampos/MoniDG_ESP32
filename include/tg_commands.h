@@ -137,6 +137,188 @@ inline TgCommand classifyTgCommand(const char *normalizedText) {
    return TgCommand::None;
 }
 
+// Leitura TOLERANTE a enderecamento de bot ("/s@MoniDGBot"), usada SOMENTE para reconhecer que um
+// comando foi dirigido ao bot no chat principal e merece a recusa do achado F41. Em grupo, o Telegram
+// reescreve o comando tocado como "/s@NomeDoBot" (e o parser estrito acima o ignora de proposito).
+// A EXECUCAO continua com classifyTgCommand(): esta funcao nunca liga flag nenhuma - no maximo
+// classifica. Remove apenas o sufixo "@bot" do PRIMEIRO token (ate' o primeiro espaco); qualquer
+// outro '@' (corpo com "@", bot errado nao da' para saber sem getMe) invalida, como no parser estrito.
+inline TgCommand classifyTgCommandForRefusal(const char *normalizedText) {
+   if (normalizedText == nullptr) {
+      return TgCommand::None;
+   }
+
+   const char *at = strchr(normalizedText, '@');
+
+   if (at == nullptr) {
+      return classifyTgCommand(normalizedText);
+   }
+
+   // O '@' tem de estar no primeiro token, colado ao comando (sem espaco antes) e com um sufixo de
+   // bot nao vazio e sem espaco ("/s@Bot resto" e' aceito; "/s @Bot" e "/ota force@Bot" nao sao).
+   const char *sp = strchr(normalizedText, ' ');
+   const char *tab = strchr(normalizedText, '\t');
+
+   if (sp != nullptr && sp < at) {
+      return TgCommand::None;
+   }
+
+   if (tab != nullptr && tab < at) {
+      return TgCommand::None;
+   }
+
+   if (at == normalizedText || at[1] == '\0' || at[1] == ' ' || at[1] == '\t') {
+      return TgCommand::None;
+   }
+
+   // Um segundo '@' em qualquer lugar invalida (mesma regra do parser estrito).
+   if (strchr(at + 1, '@') != nullptr) {
+      return TgCommand::None;
+   }
+
+   // Reconstrói "<comando><resto apos o sufixo do bot>" num buffer local e classifica o resultado.
+   char stripped[64];
+   size_t n = 0;
+
+   for (const char *p = normalizedText; p < at; ++p) {
+      if (n >= sizeof(stripped) - 1) {
+         return TgCommand::None;
+      }
+
+      stripped[n++] = *p;
+   }
+
+   const char *suffixEnd = at + 1;
+
+   while (*suffixEnd != '\0' && *suffixEnd != ' ' && *suffixEnd != '\t') {
+      ++suffixEnd;
+   }
+
+   for (const char *p = suffixEnd; *p != '\0'; ++p) {
+      if (n >= sizeof(stripped) - 1) {
+         return TgCommand::None;
+      }
+
+      stripped[n++] = *p;
+   }
+
+   stripped[n] = '\0';
+
+   return classifyTgCommand(stripped);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Roteamento principal/ADMIN (achado F41) - logica PURA: um unico bot em dois chats.
+// ---------------------------------------------------------------------------------------------
+
+// Parse estrito de um chat_id textual ("-100123...", "123456789"): apenas sinal '-' opcional
+// seguido de digitos, sem espacos nem sobras; 0 = invalido/ausente (placeholder, vazio, lixo).
+// Telegram::chatIdFromText() consome esta funcao para comparar numericamente com o JSON (que
+// chega como numero e nao cabe em 32 bits).
+inline long long tgChatIdFromText(const char *text) {
+   if (text == nullptr || text[0] == '\0') {
+      return 0;
+   }
+
+   const char *p = text;
+   bool negative = false;
+
+   if (*p == '-') {
+      negative = true;
+      ++p;
+   }
+
+   if (*p == '\0') {
+      return 0;
+   }
+
+   long long value = 0;
+
+   for (; *p != '\0'; ++p) {
+      if (*p < '0' || *p > '9') {
+         return 0;
+      }
+
+      value = value * 10 + (*p - '0');
+   }
+
+   return negative ? -value : value;
+}
+
+// O chat ADMIN esta' configurado de forma UTIL: ID valido (decidido pelo chamador, que conhece os
+// placeholders de credentials.h) e DIFERENTE do principal. Igual ou invalido = modo legado.
+inline bool tgAdminSplitConfigured(long long mainChatId, long long adminChatId) {
+   return mainChatId != 0 && adminChatId != 0 && adminChatId != mainChatId;
+}
+
+// Origem de um update relativamente aos dois chats do bot (achado F41).
+enum class TgChatOrigin : uint8_t {
+   Other = 0, // nenhum dos dois chats configurados: update ignorado (comportamento actual)
+   Main,      // chat principal (grupo): avisos; comandos so' no modo legado/fallback
+   Admin      // chat ADMIN: comandos e aviso de boot
+};
+
+inline TgChatOrigin tgChatOriginOf(long long chatId, long long mainChatId, long long adminChatId) {
+   if (chatId == 0) {
+      return TgChatOrigin::Other;
+   }
+
+   // No modo legado (ADMIN == principal ou invalido) as duas comparacoes coincidem e tudo cai em
+   // Main - exactamente o comportamento anterior ao F41 (comandos aceitos no chat unico).
+   if (chatId == mainChatId) {
+      return TgChatOrigin::Main;
+   }
+
+   if (adminChatId != 0 && chatId == adminChatId) {
+      return TgChatOrigin::Admin;
+   }
+
+   return TgChatOrigin::Other;
+}
+
+// O que fazer com um comando reconhecido vindo de `origin` (achado F41):
+//   Execute      - ligar a flag (ADMIN; ou principal no modo legado/fallback)
+//   RefuseInMain - nao executar; pedir UMA recusa no chat principal (best-effort)
+//   Ignore       - nao executar nem recusar (outro chat, ou replay/alinhamento)
+enum class TgCommandRoute : uint8_t { Ignore = 0, Execute, RefuseInMain };
+
+inline TgCommandRoute tgCommandRoute(TgChatOrigin origin, bool adminSplit, bool adminBrokenThisBoot) {
+   switch (origin) {
+      case TgChatOrigin::Admin:
+         // No modo legado o ADMIN nao existe como chat distinto (origem nunca e' Admin); com split
+         // configurado, o ADMIN executa mesmo com o latch de fallback armado - o latch so' afeta o
+         // principal, e um comando que chegou pelo ADMIN prova que ele funciona.
+         return adminSplit ? TgCommandRoute::Execute : TgCommandRoute::Ignore;
+
+      case TgChatOrigin::Main:
+         // Modo dividido e ADMIN sao: recusa. Sem split (legado) ou com o ADMIN comprovadamente
+         // quebrado neste boot (latch): o principal executa, como antes do F41.
+         return (adminSplit && !adminBrokenThisBoot) ? TgCommandRoute::RefuseInMain : TgCommandRoute::Execute;
+
+      case TgChatOrigin::Other:
+      default:
+         return TgCommandRoute::Ignore;
+   }
+}
+
+// Erro fatal DE DESTINO (achado F41): o ADMIN nao existe para este bot (403 bloqueado/removido/
+// sem direitos; 400 "chat not found"/"chat_id is empty"). SO' estes armam o latch de fallback
+// deste boot. 401/409 (token/webhook) e 429/5xx NAO sao de destino: o principal usaria o mesmo
+// token/webhook ou sofreria a mesma limitacao transitoria.
+inline bool tgErrorIsAdminDestinationFatal(int errorCode, const char *description) {
+   if (errorCode == 403) {
+      return true;
+   }
+
+   if (errorCode != 400 || description == nullptr) {
+      return false;
+   }
+
+   // Comparacao de substring sem <string.h> adicional alem do ja' incluido (strstr esta' em
+   // <string.h>, incluido acima para strlen/strncmp).
+   return strstr(description, "chat not found") != nullptr || strstr(description, "chat_id is empty") != nullptr;
+}
+
 // Janela de confirmacao do /ota force (dois passos, molde do /reset do MoniRes_ESP32).
 //
 // `armed` diz se um "/ota force" respondeu pedindo confirmacao e `ageMs` e' o tempo decorrido desde

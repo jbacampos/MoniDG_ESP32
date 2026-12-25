@@ -1340,6 +1340,8 @@ void testStateMigration() {
    // do int64 + 8 = 1656.
    // Achado F40 (2.1.6): + os snapshots por evento da fila de avisos (2 x (bool + PowerState), um
    // par por posicao da fila) = 1672 no host e no alvo (medido: 1672 B nos dois).
+   // Achado F41 (2.2.0): tgLastBootInAdmin ocupa o byte de PADDING apos tgPending2Power - o tamanho
+   // continua 1672 B (medido), logo 1672 nao entra em kLegacySizes (ver state_store.h).
    EXPECT(sizeof(PersistedState) == 1672);
 
    for (size_t s = 0; s < 13; ++s) {
@@ -1381,6 +1383,8 @@ void testStateMigration() {
       full.visualDeletePendingId = 888;
       full.lastBootMessageId = 999;
       full.bootDeletePendingId = 1010;
+      // Dono do aviso de boot (achado F41): so' existe na imagem atual; os prefixos nascem false.
+      full.tgLastBootInAdmin = true;
       full.powerSince.kind = TsKind::Epoch;
       full.powerSince.value = 660;
       // Fill the visual queue so its preservation (>= 120 bytes) can be checked below.
@@ -1427,9 +1431,9 @@ void testStateMigration() {
       }
 
       // Offset de 64 bits (achado F38, apendice depois de 1644): os prefixos ate' 1644 nao tem o
-      // campo e a PONTE do adopt() copia o legado int32 quando ele existe (>= 68 B); a imagem de
-      // 1656 B (2.1.3..2.1.5) JA' tem o campo de 64 bits e ele nunca e' sobrescrito pela ponte.
-      if (size == 1656) {
+      // campo e a PONTE do adopt() copia o legado int32 quando ele existe (>= 68 B); a partir de
+      // 1656 B (2.1.3+) o campo de 64 bits JA' existe e nunca e' sobrescrito pela ponte.
+      if (size >= 1656) {
          EXPECT(m.tgUpdateOffset64 == 3000000001LL);
       } else if (size >= 68) {
          EXPECT(m.tgUpdateOffset64 == 999);
@@ -1525,6 +1529,10 @@ void testStateMigration() {
       EXPECT(!m.tgPending2PowerValid);
       EXPECT(!m.tgPending2);
 
+      // Dono do aviso de boot (achado F41, byte de padding no fim): todo prefixo historico nasce
+      // no PRINCIPAL (false) - a verdade historica (chat unico). A imagem actual (1672 B) preserva.
+      EXPECT(!m.tgLastBootInAdmin);
+
       printf("  migracao %3u B -> %u B: %s\n", static_cast<unsigned>(size), static_cast<unsigned>(sizeof(PersistedState)),
              (failures == fixtureFailures) ? "OK" : "FALHOU");
    }
@@ -1565,6 +1573,20 @@ void testStateMigration() {
       EXPECT_STATE(m.tgPendingPower, false, false, true, false);
       EXPECT(m.tgPending2PowerValid);
       EXPECT_STATE(m.tgPending2Power, true, true, false, false);
+   }
+
+   // Imagem ATUAL (1672 B, achado F41): o dono do aviso de boot e' preservado nos dois sentidos.
+   {
+      PersistedState full{};
+      full.tgLastBootInAdmin = true;
+
+      PersistedState m{};
+      EXPECT(StateMigration::adopt(reinterpret_cast<const uint8_t *>(&full), sizeof(PersistedState), m));
+      EXPECT(m.tgLastBootInAdmin);
+
+      full.tgLastBootInAdmin = false;
+      EXPECT(StateMigration::adopt(reinterpret_cast<const uint8_t *>(&full), sizeof(PersistedState), m));
+      EXPECT(!m.tgLastBootInAdmin);
    }
 
    // effectiveUpdateOffset: 64 bits vence quando avancou; senao o legado; zero quando nada foi visto.
@@ -1755,6 +1777,93 @@ void testTgCommandParsing() {
    EXPECT(classifyTgCommand("/s@MonitoraBot") == TgCommand::None);
    EXPECT(classifyTgCommand("/ota@MonitoraBot force") == TgCommand::None);
    EXPECT(classifyTgCommand(nullptr) == TgCommand::None);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Achado F41: roteamento principal/ADMIN (um bot, dois chats) + leitura tolerante a "@bot" SO'
+// para a recusa no principal. A execucao continua estrita; o parse de chat_id e' estrito.
+// ---------------------------------------------------------------------------------------------
+void testTgAdminRouting() {
+   const long long kMain = -1001234567890LL;
+   const long long kAdmin = 123456789LL;
+
+   // Parse estrito de chat_id.
+   EXPECT(tgChatIdFromText("-1001234567890") == kMain);
+   EXPECT(tgChatIdFromText("123456789") == kAdmin);
+   EXPECT(tgChatIdFromText("0") == 0);
+   EXPECT(tgChatIdFromText("") == 0);
+   EXPECT(tgChatIdFromText(nullptr) == 0);
+   EXPECT(tgChatIdFromText("-") == 0);
+   EXPECT(tgChatIdFromText("abc") == 0);
+   EXPECT(tgChatIdFromText("12a") == 0);
+   EXPECT(tgChatIdFromText(" 123") == 0);
+   EXPECT(tgChatIdFromText("123 ") == 0);
+   EXPECT(tgChatIdFromText("+123") == 0);
+   EXPECT(tgChatIdFromText("COLOQUE_O_CHAT_ID") == 0);
+
+   // Split configurado: so' com ambos validos e distintos.
+   EXPECT(tgAdminSplitConfigured(kMain, kAdmin));
+   EXPECT(!tgAdminSplitConfigured(kMain, kMain)); // legado (ADMIN == principal)
+   EXPECT(!tgAdminSplitConfigured(kMain, 0));
+   EXPECT(!tgAdminSplitConfigured(0, kAdmin));
+   EXPECT(!tgAdminSplitConfigured(0, 0));
+
+   // Origem por chat.
+   EXPECT(tgChatOriginOf(kMain, kMain, kAdmin) == TgChatOrigin::Main);
+   EXPECT(tgChatOriginOf(kAdmin, kMain, kAdmin) == TgChatOrigin::Admin);
+   EXPECT(tgChatOriginOf(-999, kMain, kAdmin) == TgChatOrigin::Other);
+   EXPECT(tgChatOriginOf(0, kMain, kAdmin) == TgChatOrigin::Other);
+   EXPECT(tgChatOriginOf(kMain, kMain, kMain) == TgChatOrigin::Main); // legado: tudo e' Main
+   EXPECT(tgChatOriginOf(kMain, kMain, 0) == TgChatOrigin::Main);     // ADMIN invalido: legado
+
+   // Roteamento: split + ADMIN sao -> principal recusa, ADMIN executa.
+   EXPECT(tgCommandRoute(TgChatOrigin::Main, true, false) == TgCommandRoute::RefuseInMain);
+   EXPECT(tgCommandRoute(TgChatOrigin::Admin, true, false) == TgCommandRoute::Execute);
+   EXPECT(tgCommandRoute(TgChatOrigin::Other, true, false) == TgCommandRoute::Ignore);
+   // Legado (sem split): principal executa como antes do F41.
+   EXPECT(tgCommandRoute(TgChatOrigin::Main, false, false) == TgCommandRoute::Execute);
+   // Latch de fallback: principal volta a executar; ADMIN continua a executar.
+   EXPECT(tgCommandRoute(TgChatOrigin::Main, true, true) == TgCommandRoute::Execute);
+   EXPECT(tgCommandRoute(TgChatOrigin::Admin, true, true) == TgCommandRoute::Execute);
+   EXPECT(tgCommandRoute(TgChatOrigin::Other, true, true) == TgCommandRoute::Ignore);
+   EXPECT(tgCommandRoute(TgChatOrigin::Admin, false, false) == TgCommandRoute::Ignore);
+
+   // Erro fatal DE DESTINO (arma o latch do fallback): so' 403 e 400 chat not found/id empty.
+   EXPECT(tgErrorIsAdminDestinationFatal(403, "Forbidden: bot was blocked by the user"));
+   EXPECT(tgErrorIsAdminDestinationFatal(403, "Forbidden: bot was kicked from the supergroup chat"));
+   EXPECT(tgErrorIsAdminDestinationFatal(400, "Bad Request: chat not found"));
+   EXPECT(tgErrorIsAdminDestinationFatal(400, "Bad Request: chat_id is empty"));
+   EXPECT(!tgErrorIsAdminDestinationFatal(401, "Unauthorized"));
+   EXPECT(!tgErrorIsAdminDestinationFatal(409, "Conflict: terminated by other getUpdates request"));
+   EXPECT(!tgErrorIsAdminDestinationFatal(429, "Too Many Requests: retry after 30"));
+   EXPECT(!tgErrorIsAdminDestinationFatal(500, "Internal Server Error"));
+   EXPECT(!tgErrorIsAdminDestinationFatal(400, "Bad Request: message text is empty"));
+   EXPECT(!tgErrorIsAdminDestinationFatal(400, "Bad Request: wrong file identifier/HTTP url specified"));
+   EXPECT(!tgErrorIsAdminDestinationFatal(0, ""));
+   EXPECT(tgErrorIsAdminDestinationFatal(403, nullptr)); // 403 dispensa a descricao
+
+   // Leitura tolerante SO' para a recusa: "/s@Bot" em grupo classifica; a execucao estrita nao.
+   EXPECT(classifyTgCommandForRefusal("/s@MoniDGBot") == TgCommand::Status);
+   EXPECT(classifyTgCommand("/s@MoniDGBot") == TgCommand::None);
+   EXPECT(classifyTgCommandForRefusal("/reboot@MoniDGBot") == TgCommand::Reboot);
+   EXPECT(classifyTgCommandForRefusal("/ota@MoniDGBot force") == TgCommand::OtaForce);
+   EXPECT(classifyTgCommandForRefusal("/ota@MoniDGBot force ok") == TgCommand::OtaForceConfirm);
+   EXPECT(classifyTgCommandForRefusal("/help@MoniDGBot") == TgCommand::Help);
+   EXPECT(classifyTgCommandForRefusal("/h@MoniDGBot") == TgCommand::Help);
+   EXPECT(classifyTgCommandForRefusal("/s") == TgCommand::Status); // sem '@': igual ao estrito
+   EXPECT(classifyTgCommandForRefusal("/ota force ok") == TgCommand::OtaForceConfirm);
+
+   // Invalidos continuam invalidos tambem para a recusa (nao e' comando: nem recusa).
+   EXPECT(classifyTgCommandForRefusal("/s@") == TgCommand::None);
+   EXPECT(classifyTgCommandForRefusal("/s @MoniDGBot") == TgCommand::None);
+   EXPECT(classifyTgCommandForRefusal("/ota force@MoniDGBot") == TgCommand::None);
+   EXPECT(classifyTgCommandForRefusal("/s@MoniDGBot@outro") == TgCommand::None);
+   EXPECT(classifyTgCommandForRefusal("/sx@MoniDGBot") == TgCommand::None);
+   EXPECT(classifyTgCommandForRefusal("/s now@MoniDGBot") == TgCommand::None);
+   EXPECT(classifyTgCommandForRefusal("/ota@MoniDGBot now") == TgCommand::None);
+   EXPECT(classifyTgCommandForRefusal("") == TgCommand::None);
+   EXPECT(classifyTgCommandForRefusal(nullptr) == TgCommand::None);
+   EXPECT(classifyTgCommandForRefusal("@MoniDGBot") == TgCommand::None);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -2391,6 +2500,7 @@ int main() {
    testStickerQueue();
    testStickerFlow();
    testTgCommandParsing();
+   testTgAdminRouting();
    testOtaForceConfirmation();
    testStatusMessage();
    testStatusUptimeSeconds();

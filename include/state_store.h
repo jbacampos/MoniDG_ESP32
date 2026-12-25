@@ -25,7 +25,10 @@ namespace StateMigration {
 // sticker de RETORNO - achado F34), 1248 (1.7.8, sem a ancora da faixa de estado - achado F35),
 // 1636 (1.7.9/1.8.0, sem o instante da mudanca do estado atual - rodada final), 1644 (2.0.x..2.1.2,
 // sem o offset do Telegram em 64 bits - achado F38) e 1656 (2.1.3..2.1.5, sem o snapshot de estado
-// por evento do aviso - achado F40).
+// por evento do aviso - achado F40). O achado F41 (2.2.0) NAO entra aqui: tgLastBootInAdmin ocupa
+// o byte de padding apos tgPending2Power, logo sizeof(PersistedState) continua 1672 B e uma imagem
+// de 2.1.6 e' indistinguivel da actual - o byte antigo e' zero (o firmware gravava o struct inteiro
+// inicializado) e le-se como "aviso de boot no principal", a verdade historica.
 // A device flashed with any of them is upgraded in place; 156 (an abandoned intermediate that was
 // reverted before any release) is deliberately NOT recognised.
 constexpr size_t kLegacySizes[] = {60, 68, 76, 84, 120, 636, 764, 776, 1244, 1248, 1636, 1644, 1656};

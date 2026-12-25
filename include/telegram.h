@@ -31,18 +31,28 @@ public:
    // notification sequence ends and immediately before OTA.
    void closeConnection();
 
-   bool sendText(const String &message);
+   // Destination of a Telegram call (achado F41): ONE bot in TWO chats. Main is the group that
+   // receives FALTA/RETORNO notices and transitions; the ADMIN chat (same bot) receives the boot
+   // notice and every command reply. AdminEffective resolves to the ADMIN chat, falling back to
+   // Main for THIS boot only when the ADMIN destination is proven broken (fatal destination error).
+   enum class TgDest : uint8_t {
+      Main = 0,        // chat principal (grupo)
+      Admin,           // chat ADMIN literal (nunca cai para o principal)
+      AdminEffective   // ADMIN, ou principal se o latch de fallback deste boot estiver armado
+   };
+
+   bool sendText(const String &message, TgDest dest = TgDest::Main);
    // sendMessage() variant that also reports the created message_id, so the caller can
    // replace (delete) the previous visual message. Returns the API ok flag; messageId is
    // set to 0 when the reply carried no id.
-   bool sendText(const String &message, int32_t &messageId);
+   bool sendText(const String &message, int32_t &messageId, TgDest dest = TgDest::Main);
    // sendMessage() variant that can post silently (disable_notification=true). Used only by the
    // LED state line, which must never ring.
-   bool sendText(const String &message, int32_t &messageId, bool disableNotification);
-   bool sendSticker(const String &stickerId, int32_t &messageId);
+   bool sendText(const String &message, int32_t &messageId, bool disableNotification, TgDest dest = TgDest::Main);
+   bool sendSticker(const String &stickerId, int32_t &messageId, TgDest dest = TgDest::Main);
    // Variant that also reports the API-confirmed send instant (Unix seconds; 0 when the reply
    // carried no date). Used to start a sticker's maintenance window.
-   bool sendSticker(const String &stickerId, int32_t &messageId, uint32_t &dateEpoch);
+   bool sendSticker(const String &stickerId, int32_t &messageId, uint32_t &dateEpoch, TgDest dest = TgDest::Main);
 
    // Verdict of editMessageText().
    enum class EditResult : uint8_t {
@@ -52,12 +62,25 @@ public:
       Failed       // transient (transport, 5xx, 429, unconfirmed reply): retry later
    };
    // Replaces the text of an existing message, keeping its message_id (never sends a new message).
-   EditResult editMessageText(int32_t messageId, const String &text);
+   EditResult editMessageText(int32_t messageId, const String &text, TgDest dest = TgDest::Main);
 
    // Returns Deleted/NotFound when the id no longer refers to a live message,
    // Impossible when Telegram will never accept the deletion and Failed when the
    // deletion may still succeed on a later attempt.
-   DeleteResult deleteMessage(int32_t messageId);
+   DeleteResult deleteMessage(int32_t messageId, TgDest dest = TgDest::Main);
+
+   // --- Achado F41: roteamento principal/ADMIN ---------------------------------------------
+   // True when a DISTINCT, valid ADMIN chat is configured (split mode). False = legacy mode: the
+   // main chat behaves exactly as before F41 (notices, boot and commands all there).
+   bool adminSplitActive() const;
+   // The latch armed this boot by a proven ADMIN destination failure (see tgErrorIsAdminDestinationFatal).
+   bool adminBroken() const { return adminBroken_; }
+   // The chat a boot notice / command reply goes to RIGHT NOW (AdminEffective in split mode;
+   // Main in legacy mode or while the latch is armed). True when that is the ADMIN chat.
+   bool effectiveDestIsAdmin() const;
+   // One-shot: a recognised command arrived in the MAIN chat while in split mode with a healthy
+   // ADMIN (achado F41). The caller sends ONE refusal in the main chat, best-effort, no retry queue.
+   bool consumeMainRefusal();
 
    bool commandRebootRequested();
    // True once when the authorised user sent "/ota"; `force` reports the "/ota force" variant, which
@@ -152,9 +175,20 @@ private:
    bool helpRequested_ = false;
    bool statusRequested_ = false;
 
+   // Achado F41: latch de fallback DESTE boot (RAM only). Armado NA PRIMEIRA falha fatal de destino
+   // num envio para o ADMIN (ver tgErrorIsAdminDestinationFatal): a partir dai o principal aceita
+   // comandos e recebe boot/respostas ate' reiniciar. Um reboot desarma (o proximo boot tenta o
+   // ADMIN de novo). Falha transitoria NUNCA arma o latch.
+   bool adminBroken_ = false;
+   // Achado F41: UMA recusa pendente no chat principal (RAM only, best-effort, sem fila de retry).
+   bool mainRefusalPending_ = false;
+
    int lastErrorCode_ = 0;
    bool lastErrorFatal_ = false;
    uint16_t lastRetryAfterSeconds_ = 0;
+   // Achado F41: descricao do ultimo erro da API guardada por noteApiResult(), para classificar
+   // "destino ADMIN fatal" (403 / 400 chat not found) em noteDestFailure(). RAM only.
+   String lastErrorDescription_;
 
    // Veredito de TRANSPORTE do ultimo pedido (achado F34): Confirmed / Ambiguous / NotSent.
    TgTransport lastTransport_ = TgTransport::NotSent;
@@ -175,7 +209,17 @@ private:
 
    // Shared sendMessage() implementation. When outId is non-null it receives the
    // message_id from the Telegram reply (0 when the reply carried no id).
-   bool sendMessageInternal(const String &message, int32_t *outId, bool disableNotification);
+   bool sendMessageInternal(const String &message, int32_t *outId, bool disableNotification, TgDest dest);
+
+   // Achado F41: resolve um TgDest para o chat_id textual a usar, logando a troca quando o latch
+   // de fallback desvia um envio AdminEffective para o principal. `dest` e' o destino PEDIDO
+   // (para o log); o retorno e' o chat_id efectivo.
+   const char *resolveChatId(TgDest dest);
+   long long mainChatId() const;
+   long long adminChatId() const;
+   // Achado F41: arma o latch quando um envio PARA O ADMIN falha com erro fatal de destino.
+   // Chamado pelos caminhos de envio ao falhar (depois de noteApiResult), com o destino PEDIDO.
+   void noteDestFailure(TgDest requestedDest);
 
    // Parses one getUpdates() reply. Returns true only when the batch was really CONSUMED: either the
    // API object parsed with ok=true (every item was walked and the offset updated), or the contingency

@@ -32,7 +32,12 @@ constexpr const char *ACTIVE_WIFI_PASSWORD = selectCredential(TEST_MODE, WIFI_PA
 constexpr const char *ACTIVE_TB_ACCESS_TOKEN = selectCredential(TEST_MODE, TB_ACCESS_TOKEN_PROD, TB_ACCESS_TOKEN_TEST);
 
 constexpr const char *ACTIVE_TELEGRAM_BOT_TOKEN = selectCredential(TEST_MODE, TELEGRAM_BOT_TOKEN_PROD, TELEGRAM_BOT_TOKEN_TEST);
+// Chat principal (grupo): recebe os avisos de FALTA/RETORNO e a faixa de transicao (achado F41).
 constexpr const char *ACTIVE_TELEGRAM_CHAT_ID = selectCredential(TEST_MODE, TELEGRAM_CHAT_ID_PROD, TELEGRAM_CHAT_ID_TEST);
+// Chat ADMIN do MESMO bot: comandos administrativos e aviso de boot. Enquanto for igual ao principal
+// (ou placeholder/vazio), o firmware roda em modo legado - o principal aceita comandos (achado F41).
+constexpr const char *ACTIVE_TELEGRAM_ADMIN_CHAT_ID =
+   selectCredential(TEST_MODE, TELEGRAM_ADMIN_CHAT_ID_PROD, TELEGRAM_ADMIN_CHAT_ID_TEST);
 
 // Tag do ambiente ativo, persistido em ENV_TAG_FILE (Etapa 9) para que um store gravado sob o
 // outro ambiente nunca seja consumido aqui (ver env_tag.h).

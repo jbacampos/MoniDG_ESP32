@@ -484,7 +484,8 @@ bool TelegramNotifier::resolveStickerDelete(int32_t &id, const char *label, bool
 
    Serial.printf("[%lu] TG: %s inicio id=%ld\n", static_cast<unsigned long>(millis()), label, static_cast<long>(target));
 
-   const Telegram::DeleteResult result = telegram_->deleteMessage(target);
+   // Achado F41: stickers/textos da FALTA/RETORNO vivem SEMPRE no chat principal.
+   const Telegram::DeleteResult result = telegram_->deleteMessage(target, Telegram::TgDest::Main);
 
    const char *verdict = "FALHA";
 
@@ -535,7 +536,7 @@ void TelegramNotifier::stepSendFall() {
 
    Serial.printf("[%lu] TG: SEND_FALL inicio\n", static_cast<unsigned long>(tSend));
 
-   const bool ok = telegram_->sendSticker(TELEGRAM_OLI_STICKER, messageId, dateEpoch);
+   const bool ok = telegram_->sendSticker(TELEGRAM_OLI_STICKER, messageId, dateEpoch, Telegram::TgDest::Main);
 
    Serial.printf("[%lu] TG: SEND_FALL resultado=%s message_id=%ld duracao=%lums\n", static_cast<unsigned long>(millis()), ok ? "OK" : "FALHA",
                  static_cast<long>(messageId), static_cast<unsigned long>(millis() - tSend));
@@ -579,7 +580,7 @@ void TelegramNotifier::stepTextFall() {
    const String base = buildMessage(false);
 
    int32_t textId = 0;
-   const bool ok = telegram_->sendText(withVisualBand(base, eventBandState()), textId);
+   const bool ok = telegram_->sendText(withVisualBand(base, eventBandState()), textId, Telegram::TgDest::Main);
 
    Serial.printf("[%lu] TG: TEXT_FALL resultado=%s message_id=%ld duracao=%lums\n", static_cast<unsigned long>(millis()), ok ? "OK" : "FALHA",
                  static_cast<long>(textId), static_cast<unsigned long>(millis() - tText));
@@ -606,7 +607,7 @@ void TelegramNotifier::stepSendRet() {
 
    Serial.printf("[%lu] TG: SEND_RET inicio\n", static_cast<unsigned long>(tSend));
 
-   const bool ok = telegram_->sendSticker(TELEGRAM_HUNO_STICKER, messageId, dateEpoch);
+   const bool ok = telegram_->sendSticker(TELEGRAM_HUNO_STICKER, messageId, dateEpoch, Telegram::TgDest::Main);
 
    Serial.printf("[%lu] TG: SEND_RET resultado=%s message_id=%ld duracao=%lums\n", static_cast<unsigned long>(millis()), ok ? "OK" : "FALHA",
                  static_cast<long>(messageId), static_cast<unsigned long>(millis() - tSend));
@@ -646,7 +647,7 @@ void TelegramNotifier::stepTextRet() {
    const String base = buildMessage(true);
 
    int32_t textId = 0;
-   const bool ok = telegram_->sendText(withVisualBand(base, eventBandState()), textId);
+   const bool ok = telegram_->sendText(withVisualBand(base, eventBandState()), textId, Telegram::TgDest::Main);
 
    Serial.printf("[%lu] TG: TEXT_RET resultado=%s message_id=%ld duracao=%lums\n", static_cast<unsigned long>(millis()), ok ? "OK" : "FALHA",
                  static_cast<long>(textId), static_cast<unsigned long>(millis() - tText));

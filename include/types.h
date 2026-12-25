@@ -561,6 +561,20 @@ struct PersistedState {
    PowerState tgPendingPower{};
    bool tgPending2PowerValid = false;
    PowerState tgPending2Power{};
+
+   // --- Achado F41 (2.2.0: dono do aviso de boot anterior) ---
+   //
+   // Desde o F41 o aviso de boot pode morar no chat ADMIN (comandos/boot) enquanto os avisos de
+   // FALTA/RETORNO moram no principal. O message_id sozinho nao diz em que chat a mensagem esta',
+   // e apagar no chat errado por colisao numerica apagaria a mensagem errada: este campo regista
+   // ONDE o lastBootMessageId/bootDeletePendingId atuais foram publicados (false = principal).
+   // Ocupa o byte de padding que ja' existia apos tgPending2Power: sizeof(PersistedState) continua
+   // 1672 B, logo 1672 NAO entra em kLegacySizes (ver state_store.h). Uma imagem de 2.1.6 tem esse
+   // byte a zero (o firmware gravava o struct inteiro inicializado) e le-se false = principal,
+   // a verdade historica (o chat unico era o principal).
+   // Ao trocar de chat, o aviso antigo fica como historico no chat anterior (nunca se apaga nele)
+   // e a retencao Model B recomeca no chat novo.
+   bool tgLastBootInAdmin = false;
 };
 
 // Reason of a boot/reboot. The CODE is the STABLE value published (as a NUMBER) to ThingsBoard

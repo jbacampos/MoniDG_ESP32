@@ -510,6 +510,9 @@ bool Telegram::begin(int64_t restoredUpdateOffset) {
    otaForceConfirmRequested_ = false;
    helpRequested_ = false;
    statusRequested_ = false;
+   // Achado F41: um reboot desarma o latch de fallback e apaga a recusa pendente (RAM only).
+   adminBroken_ = false;
+   mainRefusalPending_ = false;
    return true;
 }
 
@@ -550,6 +553,106 @@ void Telegram::noteApiResult(int errorCode, const String &description, uint16_t 
    lastErrorCode_ = errorCode;
    lastErrorFatal_ = (errorCode != 0) && apiErrorIsFatal(errorCode, description);
    lastRetryAfterSeconds_ = retryAfterSeconds;
+   // Achado F41: a classificacao de "destino fatal" precisa da DESCRICAO (403 e' destino; 400 so'
+   // com "chat not found"/"chat_id is empty"), que noteApiResult nao guarda. A descricao fica no
+   // ultimo erro registrado para noteDestFailure() decidir - apenas o codigo e a descricao do
+   // ULTIMO erro da API, nunca texto de mensagem do utilizador.
+   lastErrorDescription_ = description;
+}
+
+// --- Achado F41: roteamento principal/ADMIN (um bot, dois chats) ------------------------------
+
+long long Telegram::mainChatId() const {
+   // Placeholder/vazio = invalido (credentials.h); o parse estrito devolve 0 para o resto do lixo.
+   if (telegramCredentialsPending()) {
+      return 0;
+   }
+
+   return tgChatIdFromText(ACTIVE_TELEGRAM_CHAT_ID);
+}
+
+long long Telegram::adminChatId() const {
+   // Sem token valido nao ha' bot: um ADMIN "valido" nao significa nada. O placeholder/vazio do
+   // ADMIN tambem invalida (modo legado), mesmo com o principal correcto.
+   if (hasPlaceholderPrefix(ACTIVE_TELEGRAM_BOT_TOKEN) || ACTIVE_TELEGRAM_BOT_TOKEN[0] == '\0' ||
+       hasPlaceholderPrefix(ACTIVE_TELEGRAM_ADMIN_CHAT_ID) || ACTIVE_TELEGRAM_ADMIN_CHAT_ID[0] == '\0') {
+      return 0;
+   }
+
+   return tgChatIdFromText(ACTIVE_TELEGRAM_ADMIN_CHAT_ID);
+}
+
+bool Telegram::adminSplitActive() const {
+   return tgAdminSplitConfigured(mainChatId(), adminChatId());
+}
+
+bool Telegram::effectiveDestIsAdmin() const {
+   return adminSplitActive() && !adminBroken_;
+}
+
+const char *tgDestNameForLog(Telegram::TgDest dest) {
+   switch (dest) {
+      case Telegram::TgDest::Admin:
+         return "admin";
+      case Telegram::TgDest::AdminEffective:
+         return "admin-efetivo";
+      case Telegram::TgDest::Main:
+      default:
+         return "principal";
+   }
+}
+
+const char *Telegram::resolveChatId(TgDest dest) {
+   switch (dest) {
+      case TgDest::Admin:
+         return ACTIVE_TELEGRAM_ADMIN_CHAT_ID;
+
+      case TgDest::AdminEffective:
+         if (adminSplitActive() && !adminBroken_) {
+            return ACTIVE_TELEGRAM_ADMIN_CHAT_ID;
+         }
+
+         if (adminSplitActive() && adminBroken_) {
+            Serial.printf("[%lu] TG: destino admin-efetivo desviado para o chat PRINCIPAL (fallback F41: ADMIN falhou neste boot)\n",
+                          static_cast<unsigned long>(millis()));
+         }
+
+         return ACTIVE_TELEGRAM_CHAT_ID;
+
+      case TgDest::Main:
+      default:
+         return ACTIVE_TELEGRAM_CHAT_ID;
+   }
+}
+
+void Telegram::noteDestFailure(TgDest requestedDest) {
+   // So' um envio PARA O ADMIN (literal ou efectivo) pode armar o latch, e so' com erro fatal de
+   // DESTINO. No modo legado (ADMIN == principal) nao ha' latch: o "ADMIN" e' o proprio principal.
+   if (adminBroken_ || !adminSplitActive()) {
+      return;
+   }
+
+   if (requestedDest != TgDest::Admin && requestedDest != TgDest::AdminEffective) {
+      return;
+   }
+
+   if (!tgErrorIsAdminDestinationFatal(lastErrorCode_, lastErrorDescription_.c_str())) {
+      return;
+   }
+
+   adminBroken_ = true;
+
+   Serial.printf("[%lu] TG: ADMIN INACESSIVEL neste boot (error_code=%d); principal aceita comandos e recebe boot/respostas ate' reiniciar (achado F41)\n",
+                 static_cast<unsigned long>(millis()), lastErrorCode_);
+}
+
+bool Telegram::consumeMainRefusal() {
+   if (!mainRefusalPending_) {
+      return false;
+   }
+
+   mainRefusalPending_ = false;
+   return true;
 }
 
 String Telegram::urlEncode(const String &value) {
@@ -818,27 +921,29 @@ TgTransport Telegram::lastTransport() const {
    return lastTransport_;
 }
 
-bool Telegram::sendText(const String &message) {
-   return sendMessageInternal(message, nullptr, false);
+bool Telegram::sendText(const String &message, TgDest dest) {
+   return sendMessageInternal(message, nullptr, false, dest);
 }
 
-bool Telegram::sendText(const String &message, int32_t &messageId) {
-   return sendMessageInternal(message, &messageId, false);
+bool Telegram::sendText(const String &message, int32_t &messageId, TgDest dest) {
+   return sendMessageInternal(message, &messageId, false, dest);
 }
 
-bool Telegram::sendText(const String &message, int32_t &messageId, bool disableNotification) {
-   return sendMessageInternal(message, &messageId, disableNotification);
+bool Telegram::sendText(const String &message, int32_t &messageId, bool disableNotification, TgDest dest) {
+   return sendMessageInternal(message, &messageId, disableNotification, dest);
 }
 
-bool Telegram::sendMessageInternal(const String &message, int32_t *outId, bool disableNotification) {
+bool Telegram::sendMessageInternal(const String &message, int32_t *outId, bool disableNotification, TgDest dest) {
    if (outId != nullptr) {
       *outId = 0;
    }
 
    String response;
 
+   const char *chatId = resolveChatId(dest);
+
    String query =
-      "chat_id=" + urlEncode(ACTIVE_TELEGRAM_CHAT_ID) +
+      "chat_id=" + urlEncode(chatId) +
       "&text=" + urlEncode(message) +
       "&parse_mode=HTML";
 
@@ -864,6 +969,7 @@ bool Telegram::sendMessageInternal(const String &message, int32_t *outId, bool d
 
    if (!(doc["ok"] | false)) {
       noteApiResult(doc["error_code"] | 0, doc["description"] | "", doc["parameters"]["retry_after"] | 0);
+      noteDestFailure(dest);
       return false;
    }
 
@@ -872,26 +978,28 @@ bool Telegram::sendMessageInternal(const String &message, int32_t *outId, bool d
 
       // Diagnostic-only: the exact chat the message went to and the id that will later be
       // deleted (chat_id is not the token).
-      Serial.printf("[%lu] TG: sendMessage chat_id=%s result.message_id=%ld silent=%d\n", static_cast<unsigned long>(millis()),
-                    ACTIVE_TELEGRAM_CHAT_ID, static_cast<long>(*outId), disableNotification ? 1 : 0);
+      Serial.printf("[%lu] TG: sendMessage destino=%s chat_id=%s result.message_id=%ld silent=%d\n", static_cast<unsigned long>(millis()),
+                    tgDestNameForLog(dest), chatId, static_cast<long>(*outId), disableNotification ? 1 : 0);
    }
 
    return true;
 }
 
-bool Telegram::sendSticker(const String &stickerId, int32_t &messageId) {
+bool Telegram::sendSticker(const String &stickerId, int32_t &messageId, TgDest dest) {
    uint32_t dateEpoch = 0;
-   return sendSticker(stickerId, messageId, dateEpoch);
+   return sendSticker(stickerId, messageId, dateEpoch, dest);
 }
 
-bool Telegram::sendSticker(const String &stickerId, int32_t &messageId, uint32_t &dateEpoch) {
+bool Telegram::sendSticker(const String &stickerId, int32_t &messageId, uint32_t &dateEpoch, TgDest dest) {
    messageId = 0;
    dateEpoch = 0;
 
    String response;
 
+   const char *chatId = resolveChatId(dest);
+
    const String query =
-      "chat_id=" + urlEncode(ACTIVE_TELEGRAM_CHAT_ID) +
+      "chat_id=" + urlEncode(chatId) +
       "&sticker=" + urlEncode(stickerId);
 
    // Mesma regra do sendMessage() (achado F34): envio de sticker em conexao nova, por ser uma acao que
@@ -908,6 +1016,7 @@ bool Telegram::sendSticker(const String &stickerId, int32_t &messageId, uint32_t
 
    if (!(doc["ok"] | false)) {
       noteApiResult(doc["error_code"] | 0, doc["description"] | "", doc["parameters"]["retry_after"] | 0);
+      noteDestFailure(dest);
       return false;
    }
 
@@ -917,13 +1026,13 @@ bool Telegram::sendSticker(const String &stickerId, int32_t &messageId, uint32_t
 
    // Diagnostic-only: the exact chat the sticker went to and the id that feeds
    // lastFallStickerId / lastReturnStickerId in TelegramNotifier (chat_id is not the token).
-   Serial.printf("[%lu] TG: sendSticker chat_id=%s result.message_id=%ld date=%lu\n", static_cast<unsigned long>(millis()), ACTIVE_TELEGRAM_CHAT_ID,
-                 static_cast<long>(messageId), static_cast<unsigned long>(dateEpoch));
+   Serial.printf("[%lu] TG: sendSticker destino=%s chat_id=%s result.message_id=%ld date=%lu\n", static_cast<unsigned long>(millis()),
+                 tgDestNameForLog(dest), chatId, static_cast<long>(messageId), static_cast<unsigned long>(dateEpoch));
 
    return messageId > 0;
 }
 
-Telegram::EditResult Telegram::editMessageText(int32_t messageId, const String &text) {
+Telegram::EditResult Telegram::editMessageText(int32_t messageId, const String &text, TgDest dest) {
    if (messageId <= 0) {
       // Diagnostic-only: the id handed to the API was not usable, so nothing can be edited.
       Serial.printf("[%lu] TG: editMessageText id_invalido=%ld\n", static_cast<unsigned long>(millis()), static_cast<long>(messageId));
@@ -932,8 +1041,10 @@ Telegram::EditResult Telegram::editMessageText(int32_t messageId, const String &
 
    String response;
 
+   const char *chatId = resolveChatId(dest);
+
    const String query =
-      "chat_id=" + urlEncode(ACTIVE_TELEGRAM_CHAT_ID) +
+      "chat_id=" + urlEncode(chatId) +
       "&message_id=" + String(messageId) +
       "&text=" + urlEncode(text) +
       "&parse_mode=HTML";
@@ -971,6 +1082,8 @@ Telegram::EditResult Telegram::editMessageText(int32_t messageId, const String &
    if (apiOk) {
       return EditResult::Edited;
    }
+
+   noteDestFailure(dest);
 
    // Telegram answers this when the text already IS the substitute: the goal is met.
    if (errorCode == 400 && description.indexOf("message is not modified") >= 0) {
@@ -1010,7 +1123,7 @@ Telegram::EditResult Telegram::editMessageText(int32_t messageId, const String &
    return EditResult::Failed;
 }
 
-Telegram::DeleteResult Telegram::deleteMessage(int32_t messageId) {
+Telegram::DeleteResult Telegram::deleteMessage(int32_t messageId, TgDest dest) {
    if (messageId <= 0) {
       // Diagnostic-only: the id handed to the API was not usable. Retrying an unusable id
       // can never succeed, so it is reported as permanent (the caller drops it).
@@ -1020,13 +1133,15 @@ Telegram::DeleteResult Telegram::deleteMessage(int32_t messageId) {
 
    String response;
 
+   const char *chatId = resolveChatId(dest);
+
    const String query =
-      "chat_id=" + urlEncode(ACTIVE_TELEGRAM_CHAT_ID) +
+      "chat_id=" + urlEncode(chatId) +
       "&message_id=" + String(messageId);
 
    // Diagnostic-only: the exact target of this deletion (chat_id is not the token).
-   Serial.printf("[%lu] TG: deleteMessage envio chat_id=%s message_id=%ld\n", static_cast<unsigned long>(millis()), ACTIVE_TELEGRAM_CHAT_ID,
-                 static_cast<long>(messageId));
+   Serial.printf("[%lu] TG: deleteMessage envio destino=%s chat_id=%s message_id=%ld\n", static_cast<unsigned long>(millis()),
+                 tgDestNameForLog(dest), chatId, static_cast<long>(messageId));
 
    // Conexao nova (achado F34). A exclusao e' idempotente na pratica (repeti-la devolve "message to delete
    // not found", que o chamador conta como sucesso), mas a conexao nova evita o Ambiguous que deixava o id
@@ -1055,6 +1170,8 @@ Telegram::DeleteResult Telegram::deleteMessage(int32_t messageId) {
                  errorCode, description.c_str(), static_cast<long>(messageId));
 
    noteApiResult(errorCode, description, doc["parameters"]["retry_after"] | 0);
+
+   noteDestFailure(dest);
 
    if (apiOk) {
       // Telegram answers {"ok":true,"result":true} for a real deletion. Requiring the boolean
@@ -1231,18 +1348,24 @@ bool Telegram::processUpdates(const String &response) {
       // compared numerically: read as a string the number yields the default "" and
       // every message would be dropped by the check below.
       const long long chatId = update["message"]["chat"]["id"] | 0LL;
-      const bool onActiveChat = (chatId == strtoll(ACTIVE_TELEGRAM_CHAT_ID, nullptr, 10));
+      // Achado F41: origem entre os DOIS chats do bot (principal/ADMIN/outro), pelo parse estrito
+      // de tg_commands.h. No modo legado (ADMIN == principal ou invalido) tudo cai em Main, como
+      // antes do F41.
+      const long long mainId = mainChatId();
+      const long long adminId = adminChatId();
+      const TgChatOrigin origin = tgChatOriginOf(chatId, mainId, adminId);
+      const bool onKnownChat = (origin != TgChatOrigin::Other);
+      const char *originName = (origin == TgChatOrigin::Main) ? "MAIN" : (origin == TgChatOrigin::Admin) ? "ADMIN" : "OTHER";
 
       // Diagnostic-only: shape of this update. Never prints the chat number, the message text,
-      // any credential or the JSON body; the chat is reported only as MATCH/MISMATCH.
+      // any credential or the JSON body; the chat is reported only as origin (MAIN/ADMIN/OTHER).
       Serial.printf("[%lu] TG UPD ITEM n=%u id64=%lld fits_int32=%d message=%d chat_id=%d chat=%s text=%d new=%d exec=%d\n",
                     static_cast<unsigned long>(millis()), static_cast<unsigned>(iterated), static_cast<long long>(id64), idFitsInt32 ? 1 : 0,
-                    hasMessage ? 1 : 0, hasChatId ? 1 : 0, onActiveChat ? "MATCH" : "MISMATCH", (text[0] != '\0') ? 1 : 0, isNew ? 1 : 0,
-                    mayExecute ? 1 : 0);
+                    hasMessage ? 1 : 0, hasChatId ? 1 : 0, originName, (text[0] != '\0') ? 1 : 0, isNew ? 1 : 0, mayExecute ? 1 : 0);
 
       ++iterated;
 
-      if (chatId != strtoll(ACTIVE_TELEGRAM_CHAT_ID, nullptr, 10)) {
+      if (!onKnownChat) {
          continue;
       }
 
@@ -1252,36 +1375,65 @@ bool Telegram::processUpdates(const String &response) {
       command.trim();
       command.toLowerCase();
 
+      // O mapping vive no classifyTgCommand() puro (tg_commands.h), coberto pelo harness host.
+      // A leitura TOLERANTE a "@bot" (classifyTgCommandForRefusal) serve SO' para a recusa no
+      // principal em modo dividido: em grupo o Telegram entrega "/s@NomeDoBot" e o parser estrito
+      // (execucao) o ignora de proposito - sem isto /s, /reboot e /ota tocados no grupo nao
+      // receberiam recusa nenhuma. Execucao continua estrita, sempre.
+      const TgCommand cmdClass = classifyTgCommand(command.c_str());
+      const TgCommand refusalClass = classifyTgCommandForRefusal(command.c_str());
+      const TgCommand effectiveClass = (cmdClass != TgCommand::None) ? cmdClass : refusalClass;
+
       // Diagnostic-only: count recognised commands WITHOUT touching the switch below.
-      if (classifyTgCommand(command.c_str()) != TgCommand::None) {
+      if (effectiveClass != TgCommand::None) {
          ++commands;
       }
 
-      // The mapping lives in the pure classifyTgCommand() (tg_commands.h) so the host tests cover
-      // the recognition of every command. trim() + toLowerCase() above are the same normalisation
-      // the previous string comparisons used, so /reboot and /ota behave exactly as before.
-      // Diagnostic-only: final classification for a message that came from the active chat.
-      const TgCommand cmdClass = classifyTgCommand(command.c_str());
-      const char *cmdName = (cmdClass == TgCommand::Reboot)          ? "REBOOT"
-                            : (cmdClass == TgCommand::Ota)           ? "OTA"
-                            : (cmdClass == TgCommand::OtaForce)      ? "OTA_FORCE"
-                            : (cmdClass == TgCommand::OtaForceConfirm) ? "OTA_FORCE_CONFIRM"
-                            : (cmdClass == TgCommand::Status)        ? "STATUS"
-                            : (cmdClass == TgCommand::Help)          ? "HELP"
-                                                                     : "NONE";
-      Serial.printf("[%lu] TG UPD ITEM chat=MATCH class=%s\n", static_cast<unsigned long>(millis()), cmdName);
+      const char *cmdName = (effectiveClass == TgCommand::Reboot)          ? "REBOOT"
+                            : (effectiveClass == TgCommand::Ota)           ? "OTA"
+                            : (effectiveClass == TgCommand::OtaForce)      ? "OTA_FORCE"
+                            : (effectiveClass == TgCommand::OtaForceConfirm) ? "OTA_FORCE_CONFIRM"
+                            : (effectiveClass == TgCommand::Status)        ? "STATUS"
+                            : (effectiveClass == TgCommand::Help)          ? "HELP"
+                                                                             : "NONE";
+      Serial.printf("[%lu] TG UPD ITEM chat=%s class=%s\n", static_cast<unsigned long>(millis()), originName, cmdName);
+
+      // Roteamento F41: o que este comando pode fazer a partir DESTA origem, neste modo.
+      const TgCommandRoute route = tgCommandRoute(origin, adminSplitActive(), adminBroken_);
 
       // Anti-replay / alinhamento (achado F38): comando de update ja' confirmado, ou de qualquer
-      // update do first-poll, NAO e' executado. O offset ja' avancou acima; so' a flag fica desligada.
+      // update do first-poll, NAO e' executado NEM recusado. O offset ja' avancou acima.
       if (!mayExecute) {
-         if (cmdClass != TgCommand::None) {
+         if (effectiveClass != TgCommand::None) {
             Serial.printf("[%lu] TG UPD ITEM comando ignorado (replay/alinhamento) class=%s id64=%lld\n",
                           static_cast<unsigned long>(millis()), cmdName, static_cast<long long>(id64));
          }
          continue;
       }
 
-      switch (cmdClass) {
+      if (route == TgCommandRoute::RefuseInMain) {
+         // Modo dividido, ADMIN sao, comando (mesmo tolerante a "@bot") no principal: UMA recusa
+         // por lote, best-effort (serviceMainRefusal em main.cpp). Nada e' executado - nem mesmo
+         // as flags que o switch abaixo ligaria; um "/ota force ok" aqui NAO consome o armamento
+         // feito no ADMIN (a confirmacao so' e' consumida por um comando EXECUTADO).
+         if (effectiveClass != TgCommand::None) {
+            mainRefusalPending_ = true;
+            Serial.printf("[%lu] TG UPD ITEM comando no principal RECUSADO (modo dividido F41) class=%s id64=%lld\n",
+                          static_cast<unsigned long>(millis()), cmdName, static_cast<long long>(id64));
+         }
+         continue;
+      }
+
+      if (route == TgCommandRoute::Ignore) {
+         continue;
+      }
+
+      // A partir daqui e' EXECUCAO: so' o parser estrito vale (cmdClass). Um "/s@Bot" tolerado
+      // para a recusa nunca chega aqui (no principal dividido vira RefuseInMain; no ADMIN, um
+      // comando com "@bot" e' simplesmente ignorado, como sempre foi).
+      const TgCommand execClass = cmdClass;
+
+      switch (execClass) {
          case TgCommand::Reboot:
             rebootRequested_ = true;
             break;

@@ -1151,6 +1151,8 @@ void resetCrossEnvironmentStore() {
    persisted.visualDeletePendingId = 0;
    persisted.lastBootMessageId = 0;
    persisted.bootDeletePendingId = 0;
+   // Achado F41: o dono do aviso de boot anterior tambem e' do ambiente abandonado.
+   persisted.tgLastBootInAdmin = false;
    persisted.lastFallStickerId = 0;
    persisted.lastReturnStickerId = 0;
    // Exclusao adiada do sticker de RETORNO (achado F34): o id e' do ambiente abandonado.
@@ -1224,13 +1226,23 @@ const char *phaseName(uint8_t phase) {
    }
 }
 
+// Achado F41: todas as respostas a comandos (incluindo as directas de /ota e /reboot em
+// handleTelegramCommands) vao para o chat ADMIN efectivo. Um helper so' para nao repetir o destino
+// em ~15 chamadas - e para o destino ser impossivel de esquecer num comando novo.
+bool sendAdminText(const String &text) {
+   return telegram.sendText(text, Telegram::TgDest::AdminEffective);
+}
+
 // Envia a resposta de um comando (/s, /help) e, numa falha TRANSITORIA, guarda o texto para reenvio.
 //
 // O comando ja' saiu do getUpdates quando chegamos aqui: sem este slot, uma falha de envio (handshake
 // TLS, NO_DATA_TIMEOUT) fazia o operador nao receber NADA e nao ter como saber que o pedido foi lido.
 // `false` significa "nao entregue agora" (ficou pendente ou foi descartado por erro fatal).
 bool sendCommandReply(const char *text, int32_t &messageId) {
-   if (telegram.sendText(String(text), messageId, true)) {
+   // Achado F41: respostas de comando vao SEMPRE para o chat ADMIN efectivo (ADMIN, ou principal
+   // no modo legado / com o latch de fallback armado). O slot de reenvio nao guarda destino: a
+   // regra efectiva e' reavaliada a cada tentativa.
+   if (telegram.sendText(String(text), messageId, true, Telegram::TgDest::AdminEffective)) {
       pendingCommandReplyValid = false;
       telegramRetryClear();
       return true;
@@ -1352,7 +1364,7 @@ void handleTelegramCommands(uint32_t now) {
       if (!valid) {
          Serial.println("Comando /ota force ok sem pedido valido (ou fora do prazo); nada foi instalado.");
 
-         telegram.sendText("Nenhum /ota force aguardando confirmação (ou o prazo de 30s venceu). Nada foi instalado.");
+         sendAdminText("Nenhum /ota force aguardando confirmação (ou o prazo de 30s venceu). Nada foi instalado.");
       } else {
          otaRequested = true;
          otaForce = true;
@@ -1384,11 +1396,11 @@ void handleTelegramCommands(uint32_t now) {
             if (published == Ota::VersionStatus::Unknown) {
                Serial.println("OTA: versao publicada indisponivel; /ota force NAO foi armado.");
 
-               telegram.sendText("Não foi possível verificar a versão publicada no GitHub. Nada foi armado nem instalado.");
+               sendAdminText("Não foi possível verificar a versão publicada no GitHub. Nada foi armado nem instalado.");
             } else if (published == Ota::VersionStatus::UpToDate) {
                Serial.printf("OTA: /ota force sem instalacao (tag publicada \"%s\" invalida/rascunho/pre-lancamento)\n", remoteVersion.c_str());
 
-               telegram.sendText(String("A versão publicada (") + remoteVersion +
+               sendAdminText(String("A versão publicada (") + remoteVersion +
                                  ") não é instalável (rascunho, pré-lançamento ou versão inválida). Nada foi armado.");
             } else {
                otaForceArmed = true;
@@ -1396,7 +1408,7 @@ void handleTelegramCommands(uint32_t now) {
 
                Serial.printf("Comando /ota force ARMADO (publicada=%s, instalada=%s).\n", remoteVersion.c_str(), FIRMWARE_VERSION);
 
-               telegram.sendText(String("Versão instalada: ") + FIRMWARE_VERSION + "\nVersão publicada no GitHub: " + remoteVersion +
+               sendAdminText(String("Versão instalada: ") + FIRMWARE_VERSION + "\nVersão publicada no GitHub: " + remoteVersion +
                                  "\nTem certeza? Para confirmar, envie o comando abaixo em até 30s:\n/ota force ok");
             }
          } else {
@@ -1419,13 +1431,13 @@ void handleTelegramCommands(uint32_t now) {
 
       if (version == Ota::VersionStatus::Unknown) {
          Serial.println("OTA: versao remota indisponivel; atualizacao nao iniciada.");
-         telegram.sendText("Não foi possível verificar a versão disponível no GitHub. Atualização não iniciada.");
+         sendAdminText("Não foi possível verificar a versão disponível no GitHub. Atualização não iniciada.");
       } else if (version == Ota::VersionStatus::UpToDate) {
          if (otaForce) {
             // Com force so' chega aqui uma tag INVALIDA (rascunho/pre-lancamento ja' sao recusados antes):
             // nada foi instalado e a mensagem diz por que, em vez de fingir que atualizou.
             Serial.printf("OTA: force sem instalacao (tag remota invalida: \"%s\")\n", remoteVersion.c_str());
-            telegram.sendText(String("Forçado, mas a versão publicada (") + remoteVersion +
+            sendAdminText(String("Forçado, mas a versão publicada (") + remoteVersion +
                               ") não é uma versão válida. Nada foi instalado.");
          } else {
             // Mesmo molde do /ota force (duas versoes na resposta), distinguindo IGUAL de INFERIOR
@@ -1435,17 +1447,17 @@ void handleTelegramCommands(uint32_t now) {
 
             if (!ota_version::parse(remoteVersion.c_str(), publishedSemver)) {
                Serial.printf("OTA: publicada nao instalavel (instalada=%s remota=\"%s\")\n", FIRMWARE_VERSION, remoteVersion.c_str());
-               telegram.sendText(String("A versão publicada (") + remoteVersion +
+               sendAdminText(String("A versão publicada (") + remoteVersion +
                                  ") não é instalável (rascunho, pré-lançamento ou versão inválida). Nada foi instalado.\nVersão instalada: " +
                                  FIRMWARE_VERSION);
             } else if (ota_version::parse(FIRMWARE_VERSION, installedSemver) &&
                        ota_version::compare(publishedSemver, installedSemver) < 0) {
                Serial.printf("OTA: publicada anterior (instalada=%s remota=%s)\n", FIRMWARE_VERSION, remoteVersion.c_str());
-               telegram.sendText(String("MoniDG já está atualizado. A versão publicada é anterior à instalada.\nVersão instalada: ") +
+               sendAdminText(String("MoniDG já está atualizado. A versão publicada é anterior à instalada.\nVersão instalada: ") +
                                  FIRMWARE_VERSION + "\nVersão publicada no GitHub: " + remoteVersion);
             } else {
                Serial.printf("OTA: ja atualizado (instalada=%s remota=%s)\n", FIRMWARE_VERSION, remoteVersion.c_str());
-               telegram.sendText(String("MoniDG já está atualizado.\nVersão instalada: ") + FIRMWARE_VERSION +
+               sendAdminText(String("MoniDG já está atualizado.\nVersão instalada: ") + FIRMWARE_VERSION +
                                  "\nVersão publicada no GitHub: " + remoteVersion);
             }
          }
@@ -1459,7 +1471,7 @@ void handleTelegramCommands(uint32_t now) {
          if (assetUrl.length() >= OTA_ASSET_URL_MAX) {
             Serial.printf("OTA: URL do asset (%u B) excede OTA_ASSET_URL_MAX (%u B); nada foi instalado.\n",
                           static_cast<unsigned>(assetUrl.length()), static_cast<unsigned>(OTA_ASSET_URL_MAX));
-            telegram.sendText("A URL do asset excede o limite de armazenamento do aparelho. Atualização não iniciada.");
+            sendAdminText("A URL do asset excede o limite de armazenamento do aparelho. Atualização não iniciada.");
             return;
          }
 
@@ -1482,15 +1494,15 @@ void handleTelegramCommands(uint32_t now) {
             persisted.pendingBootReason = BOOT_REASON_NONE;
 
             Serial.println("OTA: pedido NAO persistido (state.bin); reinicio cancelado.");
-            telegram.sendText("Não foi possível gravar o pedido de atualização no armazenamento. Nada foi instalado.");
+            sendAdminText("Não foi possível gravar o pedido de atualização no armazenamento. Nada foi instalado.");
             return;
          }
 
          if (otaForce) {
-            telegram.sendText(String("Reinstalando a versão publicada: ") + remoteVersion + " (instalada: " + FIRMWARE_VERSION +
+            sendAdminText(String("Reinstalando a versão publicada: ") + remoteVersion + " (instalada: " + FIRMWARE_VERSION +
                               "). Reiniciando para atualizar.");
          } else {
-            telegram.sendText(String("Nova versão disponível: ") + remoteVersion + " (instalada: " + FIRMWARE_VERSION +
+            sendAdminText(String("Nova versão disponível: ") + remoteVersion + " (instalada: " + FIRMWARE_VERSION +
                               "). Reiniciando para atualizar.");
          }
 
@@ -1513,11 +1525,11 @@ void handleTelegramCommands(uint32_t now) {
          persisted.tgUpdateOffset64 = previousOffset;
 
          Serial.println("TG: /reboot recusado (state.bin nao gravado); nada foi reiniciado.");
-         telegram.sendText("Não foi possível gravar o estado. O reinício foi cancelado; tente novamente.");
+         sendAdminText("Não foi possível gravar o estado. O reinício foi cancelado; tente novamente.");
          return;
       }
 
-      telegram.sendText("Comando /reboot recebido. Reiniciando.");
+      sendAdminText("Comando /reboot recebido. Reiniciando.");
       delay(100);
       ESP.restart();
    }
@@ -1651,7 +1663,7 @@ void servicePendingReply() {
 
    int32_t messageId = 0;
 
-   if (telegram.sendText(String(pendingCommandReply), messageId, true)) {
+   if (telegram.sendText(String(pendingCommandReply), messageId, true, Telegram::TgDest::AdminEffective)) {
       pendingCommandReplyValid = false;
       telegramRetryClear();
 
@@ -1669,12 +1681,48 @@ void servicePendingReply() {
    telegramRetrySchedule("resposta do comando");
 }
 
+// Achado F41: UMA recusa por lote no chat principal ("Este grupo nao aceita comandos
+// administrativos"), best-effort e SEM fila de retry: cada recusa e' um HTTPS bloqueante e o
+// aviso de FALTA/RETORNO tem prioridade absoluta - so' sai com a sequencia terminada e sem envio
+// em backoff. Se falhar, perde-se a recusa (log no Serial); o comando ja' foi recusado na origem.
+// O latch e' RAM only: um reboot perde a recusa pendente (um comando novo gera outra).
+bool refusalPendingLocal = false;
+
+void serviceMainRefusal() {
+   if (telegram.consumeMainRefusal()) {
+      refusalPendingLocal = true;
+   }
+
+   if (!refusalPendingLocal) {
+      return;
+   }
+
+   if (persisted.tgPhase != TG_PHASE_NONE || telegramRetryWaiting()) {
+      return; // espera o chat libertar; o latch fica armado para a proxima passagem
+   }
+
+   refusalPendingLocal = false;
+
+   const bool ok = telegram.sendText("Este grupo não aceita comandos administrativos", Telegram::TgDest::Main);
+
+   Serial.printf("[%lu] TG: recusa no principal %s (error_code=%d)\n", static_cast<unsigned long>(millis()), ok ? "enviada" : "NAO entregue (best-effort, sem retry)",
+                 telegram.lastErrorCode());
+}
+
 // Resolves a persisted message id awaiting deletion. Returns true when the id no longer blocks the
 // caller, which must then clear it and persist: Telegram confirmed the deletion, the message was
 // already gone, or Telegram refused it permanently (older than 48 h / bot without the right).
 // false means a transient failure: keep the id and retry later.
-bool resolvePendingDelete(int32_t &pendingId, const char *label) {
-   const Telegram::DeleteResult result = telegram.deleteMessage(pendingId);
+// Destino do aviso de boot ANTERIOR (achado F41): o chat registado em tgLastBootInAdmin. Um aviso
+// publicado no modo legado esta' no principal; um publicado em split esta' no ADMIN.
+Telegram::TgDest bootNoticeDest() {
+   return persisted.tgLastBootInAdmin ? Telegram::TgDest::Admin : Telegram::TgDest::Main;
+}
+
+// Resolves a persisted message id awaiting deletion. `dest` e' o chat DONO da mensagem (achado
+// F41): deleteMessage sem chat acertaria o chat errado por colisao de message_id.
+bool resolvePendingDelete(int32_t &pendingId, const char *label, Telegram::TgDest dest = Telegram::TgDest::Main) {
+   const Telegram::DeleteResult result = telegram.deleteMessage(pendingId, dest);
 
    if (result == Telegram::DeleteResult::Failed) {
       return false;
@@ -1776,8 +1824,17 @@ String withBootBand(const String &base) {
 //
 // A fila visual e' dispensada: a faixa recem-publicada ja' mostra o estado ATUAL, e publicar em seguida o
 // que estava esperando (fila restaurada de um reboot, por exemplo) escreveria um estado que ja' passou.
+//
+// Achado F41: isto so' vale quando o aviso de boot foi para o chat PRINCIPAL (modo legado ou latch
+// de fallback). No modo dividido o boot vai ao ADMIN: nao toca no espelho nem na fila do principal
+// (a primeira faixa do principal continua a ser publicada pela transicao/aviso seguinte), e a
+// `lastVisualMessageId` persistida continua a ser apenas diagnostico do principal.
 void adoptBootVisualBand(int32_t messageId) {
    if (messageId <= 0) {
+      return;
+   }
+
+   if (telegram.effectiveDestIsAdmin()) {
       return;
    }
 
@@ -1808,7 +1865,8 @@ void serviceBootNotice() {
    // A previous notice awaiting its deletion is resolved FIRST - on every pass, even after this boot's
    // notice was sent. While it is pending no new notice is created.
    if (persisted.bootDeletePendingId != 0) {
-      if (resolvePendingDelete(persisted.bootDeletePendingId, "notificacao de boot anterior")) {
+      // Achado F41: apaga SEMPRE no chat onde o aviso anterior foi publicado (tgLastBootInAdmin).
+      if (resolvePendingDelete(persisted.bootDeletePendingId, "notificacao de boot anterior", bootNoticeDest())) {
          persisted.bootDeletePendingId = 0;
          saveState();
 
@@ -1829,15 +1887,35 @@ void serviceBootNotice() {
    // builder alem do aviso - a faixa nao e' mais guardada para reeditar a mensagem depois.
    const String base = buildBootText();
 
-   if (telegram.sendText(withBootBand(base), messageId) && messageId > 0) {
+   // Achado F41: o aviso de boot vai para o ADMIN efectivo (ADMIN em split; principal no legado /
+   // latch). `bootInAdmin` regista ONDE ele ficou, para a exclusao do anterior acertar no chat dono.
+   const bool newBootInAdmin = telegram.effectiveDestIsAdmin();
+
+   if (telegram.sendText(withBootBand(base), messageId, false, Telegram::TgDest::AdminEffective) && messageId > 0) {
       telegramRetryClear();
 
       const int32_t previousId = persisted.lastBootMessageId;
+      const bool previousInAdmin = persisted.tgLastBootInAdmin;
 
       // Persist the new id (and the previous one as pending) BEFORE deleting, so a failure between the
       // two steps can never lose the current reboot notice.
       persisted.lastBootMessageId = messageId;
-      persisted.bootDeletePendingId = (previousId > 0 && previousId != messageId) ? previousId : 0;
+      persisted.tgLastBootInAdmin = newBootInAdmin;
+      // Achado F41: so' ha' exclusao pendente quando o anterior vive NO MESMO chat que o aviso novo.
+      // Se o chat mudou (legado -> split, ou split -> fallback), o aviso antigo fica como historico
+      // no chat anterior - apagar pelo message_id noutro chat poderia apagar a mensagem errada -
+      // e a retencao Model B recomeca do zero no chat novo (log abaixo, nunca silencioso).
+      if (previousId > 0 && previousId != messageId && previousInAdmin == newBootInAdmin) {
+         persisted.bootDeletePendingId = previousId;
+      } else {
+         persisted.bootDeletePendingId = 0;
+
+         if (previousId > 0 && previousId != messageId) {
+            Serial.printf("[%lu] TG: aviso de boot anterior mantido no chat anterior (F41: destino mudou admin=%d->%d id=%ld)\n",
+                          static_cast<unsigned long>(millis()), previousInAdmin ? 1 : 0, newBootInAdmin ? 1 : 0,
+                          static_cast<long>(previousId));
+         }
+      }
 
       // Este aviso carrega a primeira faixa da sessao: registra o id e sincroniza o espelho. A atribuicao
       // vem ANTES do saveState() abaixo, para id do aviso e id da faixa irem na MESMA escrita.
@@ -1860,7 +1938,7 @@ void serviceBootNotice() {
       // mensagem que sobrou no caminho da faixa, e ela funciona: os ensaios registraram
       // "notificacao de boot anterior apagada" para os pares 999->1001 e 811->812.
       if (persisted.bootDeletePendingId != 0) {
-         if (resolvePendingDelete(persisted.bootDeletePendingId, "notificacao de boot anterior")) {
+         if (resolvePendingDelete(persisted.bootDeletePendingId, "notificacao de boot anterior", bootNoticeDest())) {
             persisted.bootDeletePendingId = 0;
             saveState();
 
@@ -1968,7 +2046,12 @@ void serviceVisualNotice() {
       return;
    }
 
-   if (!bootTextSent || !wifi.connected() || telegramCredentialsPending()) {
+   // Achado F41: no modo dividido o aviso de boot mora no ADMIN - a faixa do PRINCIPAL nao espera
+   // por ele (um boot no ADMIN em retry prendia a faixa do grupo). No legado/fallback o gate e' o
+   // actual: a faixa avulsa so' sai depois do aviso de boot que a antecede no mesmo chat.
+   const bool bootGateApplies = !telegram.effectiveDestIsAdmin();
+
+   if ((bootGateApplies && !bootTextSent) || !wifi.connected() || telegramCredentialsPending()) {
       return;
    }
 
@@ -2036,7 +2119,7 @@ void serviceVisualNotice() {
 
    // Mensagem NOVA (com notificacao, salvo VISUAL_BAND_SILENT): e' a notificacao que faz o operador ver a
    // mudanca de estado - uma edicao da mensagem anterior passaria em silencio.
-   const bool ok = telegram.sendText(String(band), messageId, VISUAL_BAND_SILENT);
+   const bool ok = telegram.sendText(String(band), messageId, VISUAL_BAND_SILENT, Telegram::TgDest::Main);
 
    switch (visualBandOutcome(ok, telegram.lastTransport(), telegram.lastErrorFatal())) {
       case VisualBandOutcome::Published:
@@ -2107,7 +2190,8 @@ bool stickerAttemptEdit(StickerEvent &job, uint32_t nowEpoch) {
    const char *longText = persisted.longTexts.find(job.textId);
    const String substitute = (longText != nullptr) ? String(longText) : String(job.shortText);
 
-   const Telegram::EditResult r = telegram.editMessageText(job.textId, substitute);
+   // Achado F41: os textos simplificados aos 36 h sao os avisos do chat principal.
+   const Telegram::EditResult r = telegram.editMessageText(job.textId, substitute, Telegram::TgDest::Main);
 
    if (r != Telegram::EditResult::Failed) {
       // Edited / already carries the substitute text / nothing to edit: done.
@@ -2170,7 +2254,7 @@ bool stickerSlotStep(StickerEvent &slot, const char *label, uint32_t nowEpoch) {
       return true;
    }
 
-   const Telegram::DeleteResult r = telegram.deleteMessage(slot.stickerId);
+   const Telegram::DeleteResult r = telegram.deleteMessage(slot.stickerId, Telegram::TgDest::Main);
 
    if (r == Telegram::DeleteResult::Failed) {
       uint32_t wait = STICKER_RETRY_S;
@@ -2631,6 +2715,10 @@ void loop() {
 
    // Etapa 11a: exactly one boot notice per boot, sent as soon as Telegram is reachable.
    serviceBootNotice();
+
+   // Achado F41: a recusa do principal sai DEPOIS do boot (chat livre) e ANTES da faixa/resposta
+   // de comando, para a ordem no grupo ficar: aviso/boot -> recusa -> faixa.
+   serviceMainRefusal();
 
    // Resposta de /s ou /help que nao saiu de primeira (o comando ja' foi consumido): reenvia quando o
    // chat esta' livre, ANTES da faixa, para a resposta chegar na ordem em que foi pedida.
